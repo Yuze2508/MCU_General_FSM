@@ -1,0 +1,110 @@
+/**
+ * @file    fsm_platform.h
+ * @brief   平台内存模型与功能开关配置 / Platform memory model and feature switches
+ *
+ * @note 所有存储区限定词集中于此，可在包含本文件之前预先定义以覆盖默认值；
+ *       FSM_CODE 默认按 Keil C51 的 code 关键字写死，换平台时覆盖该宏即可。
+ *       All storage qualifiers live here and may be predefined to override the
+ *       defaults. FSM_CODE defaults to the Keil C51 code keyword; override it
+ *       when porting.
+ */
+
+#ifndef FSM_PLATFORM_H
+#define FSM_PLATFORM_H
+
+/**
+ * @brief 常量表存放区 / Storage for constant tables
+ *
+ * 统一写死为 Keil C51 的 code 关键字，不再按平台判断。换用其他编译器时，
+ * 在包含本文件之前覆盖即可，例如 SDCC 加编译选项 -DFSM_CODE=__code。
+ * Always the Keil C51 code keyword; no platform detection. When porting,
+ * override it before including this file, e.g. -DFSM_CODE=__code with SDCC.
+ */
+#ifndef FSM_CODE
+  #define FSM_CODE      code
+#endif
+
+/**
+ * @brief 指向常量区的指针限定词 / Pointer qualifier for ROM data
+ *
+ * const 不放在本宏内，统一由声明处提供，以保证各平台类型一致：
+ *     const FSM_trans_t FSM_ROM_PTR *p;
+ *     C51  -> const FSM_trans_t code *
+ *     SDCC -> const FSM_trans_t __code *
+ *     其他 -> const FSM_trans_t *
+ * const is not part of this macro so that all targets keep the same type.
+ */
+#ifndef FSM_ROM_PTR
+  #if defined(__C51__)
+    #define FSM_ROM_PTR   code
+  #elif defined(SDCC)
+    #define FSM_ROM_PTR   __code
+  #else
+    #define FSM_ROM_PTR
+  #endif
+#endif
+
+/**
+ * @brief 用户私有数据指针限定词 / Qualifier for the user data pointer
+ * @note 固定为通用指针，默认展开为空，保留以备定制。
+ *       Kept as a generic pointer and expands to nothing by default.
+ */
+#ifndef FSM_DATA_PTR
+  #define FSM_DATA_PTR
+#endif
+
+/**
+ * @brief 功能启停值 / Feature switch values
+ */
+#ifndef DIS
+  #define DIS   0
+#endif
+#ifndef ENA
+  #define ENA   1
+#endif
+
+/* ============================================================
+ * 功能开关 / Feature switches
+ *
+ * 约定 / Rules:
+ *   1. 三个宏始终有定义，因此不要用 #ifdef 判断，一律写 #if (FSM_XXX == ENA)。
+ *      The macros are always defined; test with #if (FSM_XXX == ENA), not #ifdef.
+ *   2. 宏在本头文件中定义，所有编译单元必然看到同一个值。
+ *      Defined here, so every translation unit sees the same value.
+ *   3. 不要用编译选项或代码里的 #define 重复定义，尤其不要写成空定义。
+ *      Do not redefine them elsewhere, especially not as empty macros.
+ *   4. 要关闭某功能，把对应的 ENA 改成 DIS。
+ *      To disable a feature, change ENA to DIS.
+ * ============================================================ */
+
+/**
+ * @brief 进入/退出动作 / Entry and exit actions
+ * @note 用合成事件 FSM_EV_ENTRY / FSM_EV_EXIT 实现，每次转移多 2 次查表，
+ *       不额外占用 RAM。/ Implemented via synthetic events; costs 2 extra
+ *       lookups per transition and no extra RAM.
+ */
+#define FSM_USE_ENTRY_EXIT   ENA
+
+/**
+ * @brief 状态超时 / State timeout
+ *
+ * 由 FSM_run 每轮推进计时，框架通过已注册的时间源自行求差，到期以合成事件
+ * FSM_EV_TIMEOUT 走一次普通 dispatch。框架不占用定时器、不依赖中断。
+ * Timing advances only when FSM_run is called; the framework derives elapsed
+ * ticks from the registered time source and dispatches FSM_EV_TIMEOUT on expiry.
+ * No timer or interrupt is owned by the framework.
+ */
+#define FSM_USE_TIMEOUT      DIS
+
+/**
+ * @brief 状态迁移追踪 / Transition tracing
+ *
+ * 注册与注销统一走 FSM_TRACE_SET，不调试时保持 NULL。改为 DIS 后框架侧不再
+ * 定义该变量，注册处与回调函数都不必用 #if 包裹。
+ * Register and clear the callback through FSM_TRACE_SET; keep it NULL when not
+ * tracing. With DIS the variable no longer exists, and neither the registration
+ * nor the callback needs an #if.
+ */
+#define FSM_DEBUG            DIS
+
+#endif /* FSM_PLATFORM_H */
