@@ -638,7 +638,7 @@ Requirements for the tick source:
 
 - Free-running, arbitrary origin, **wraparound allowed** (the framework computes differences with unsigned arithmetic, so wraparound is safe);
 - Short and non-blocking; usually just reading one variable;
-- A `u16` read must be atomic - see the interrupt-disabling snippet in the example.
+- A read that cannot complete in a single access (a `u16` read takes two on 8051) must be atomic - see the interrupt-disabling snippet in the example.
 
 #### When the counter restarts
 
@@ -656,7 +656,7 @@ Only events returning `UNHANDLED` leave the counter untouched. So operations lik
 #### Two numeric bounds
 
 - The more often `FSM_run` is called, the more punctual the timeout, but **calling it slowly does not affect correctness**, only accuracy: called every 100 ms, a 10 s timeout is at worst 100 ms late.
-- The difference window is bounded by the width of `FSM_tick_t`: `ticks` plus "the largest gap between two `FSM_run` calls" must stay inside the range that type can represent, otherwise the difference wraps and the timeout is postponed by a full wrap period. For longer waits use a coarser tick (e.g. 1 tick = 10 ms) rather than a wider type.
+- The difference window is bounded by the width of `FSM_tick_t`: `ticks` plus "the largest gap between two `FSM_run` calls" must stay inside the range that type can represent, otherwise the difference wraps and the timeout is postponed by a full wrap period. For longer waits either widen `FSM_TICK_TYPE` (32-bit already by default off 8051) or use a coarser tick (e.g. 1 tick = 10 ms).
 
 ### 3.7 Entry and exit actions, and when they are worth it
 
@@ -828,13 +828,13 @@ All storage-area qualifiers live in `fsm_platform.h`:
 
 | Macro | C51 | SDCC | Other platforms |
 |---|---|---|---|
-| `FSM_CODE` | `code` | override to `__code` | override to empty |
+| `FSM_CODE` | `code` | `__code` | empty |
 | `FSM_ROM_PTR` | `code` | `__code` | empty |
 | `FSM_DATA_PTR` | empty | empty | empty |
 
-`FSM_ROM_PTR` and `FSM_DATA_PTR` expand per platform automatically; `FSM_CODE` is fixed to the C51 `code` keyword by default, so override it before including `fsm_platform.h` (guarded by `#ifndef`) when porting, e.g. `-DFSM_CODE=__code` with SDCC or `-DFSM_CODE=` with GCC.
+`FSM_CODE`, `FSM_ROM_PTR` and `FSM_DATA_PTR` all expand per platform automatically, and all of them can be overridden with a compiler option before including `fsm_platform.h` (each is guarded by `#ifndef`), e.g. `-DFSM_CODE=`. The width of the timeout tick type is set by `FSM_TICK_TYPE` (defined in `fsm.h`): `u16` by default on 8051 and `unsigned long` elsewhere, about 49.7 days at 1 ms resolution.
 
-**No line of any `.c` / `.h` needs changing** - only the value of that one macro. On a 32-bit platform `FSM_ROM_PTR` expands to nothing, `const` is supplied at the declaration, and the type automatically becomes an ordinary pointer.
+**No line of any `.c` / `.h` needs changing** - only the values of those macros. On a 32-bit platform `FSM_CODE` and `FSM_ROM_PTR` expand to nothing, `const` is supplied at the declaration, the type automatically becomes an ordinary pointer, and the const array naturally lands in the read-only section.
 
 Two practical suggestions for 8051:
 
@@ -856,7 +856,7 @@ Two practical suggestions for 8051:
 | The level action changed state but entry/exit actions did not run | The level action used `FSM_goto`, which deliberately triggers no ENTRY / EXIT |
 | `FSM_run` is called but timeouts are inaccurate | The tick source is not running (timer never started), or the `ticks` unit does not match the tick source unit |
 | A state times out immediately on entry | Hand-writing `FSM_init` + `attach` and putting `attach` first; using `app_fsm_init` avoids this |
-| A timeout is occasionally hundreds of ms early | The `u16` read in the tick source is not protected by a critical section, causing a torn read |
+| A timeout is occasionally hundreds of ms early | A tick-source read that cannot complete in a single access (e.g. a `u16` read on 8051) is not protected by a critical section, causing a torn read |
 | A timeout should fire but does not | `FSM_run` was not called for a long time, so the difference went outside the range `FSM_tick_t` can represent |
 | A timeout is postponed for no obvious reason | Some event was `HANDLED` in the meantime, which by design resets the counter |
 | After calling `FSM_timeout_restart` manually, the new state's timeout value is not in effect | It only resets the cursor and does not recompute the limit; after changing `current_state` use `FSM_timeout_on_state_change` |
@@ -1108,7 +1108,7 @@ After expansion, what you write in the `event` column decides the row type:
 
 | Type | Actual type | Purpose |
 |---|---|---|
-| `u8` / `s8` / `u16` / `s16` | 8 / 16-bit integers | the framework provides only these, no 32-bit |
+| `u8` / `s8` / `u16` / `s16` | 8 / 16-bit integers | these are the only basic types the framework provides, no 32-bit; the timeout tick type is set by `FSM_TICK_TYPE` |
 
 ### 11.2 Framework types
 
@@ -1118,7 +1118,7 @@ After expansion, what you write in the `event` column decides the row type:
 | `FSM_event_t` | `u8` | event ID |
 | `FSM_ret_t` | `u8` | action return value |
 | `FSM_action_t` | `FSM_ret_t (*)(void *arg)` | action function pointer |
-| `FSM_tick_t` | `u16` | tick counter |
+| `FSM_tick_t` | `FSM_TICK_TYPE` (`u16` by default on 8051, `unsigned long` elsewhere) | tick counter |
 | `FSM_tick_src_t` | `FSM_tick_t (*)(void)` | tick source function |
 | `FSM_trace_t` | `void (*)(const FSM_trace_info_t *)` | trace callback |
 

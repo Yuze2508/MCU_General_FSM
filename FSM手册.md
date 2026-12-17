@@ -626,7 +626,7 @@ static FSM_tick_t app_tick_source(void)   /* 例子里就是读 1ms 中断累加
 
 - 自由运行，起点任意，**允许回绕**（框架用无符号减法求差值，回绕安全）；
 - 短小无阻塞，通常就是读一个变量；
-- 读 `u16` 要保证原子性，见例子里那段关中断的写法。
+- 读取若不能单次完成（8051 上读 `u16` 就是两次），要保证原子性，见例子里那段关中断的写法。
 
 #### 计时什么时候重新开始
 
@@ -644,7 +644,7 @@ static FSM_tick_t app_tick_source(void)   /* 例子里就是读 1ms 中断累加
 #### 两个数量边界
 
 - `FSM_run` 调得越勤越准时，但**调得慢不影响正确性**，只影响精度：100ms 调一次，10 秒超时最坏晚 100ms。
-- 差值窗口受 `FSM_tick_t` 的宽度限制：`ticks` 与「两次 `FSM_run` 的最大间隔」之和必须落在该类型能表示的范围内，否则差值回绕，超时会被推迟整整一个回绕周期。需要更长的等待，改用更粗的 tick（例如 1 tick = 10ms），而不是换更宽的类型。
+- 差值窗口受 `FSM_tick_t` 的宽度限制：`ticks` 与「两次 `FSM_run` 的最大间隔」之和必须落在该类型能表示的范围内，否则差值回绕，超时会被推迟整整一个回绕周期。需要更长的等待，要么放宽 `FSM_TICK_TYPE`（非 8051 平台默认已是 32 位），要么改用更粗的 tick（例如 1 tick = 10ms）。
 
 ### 3.7 进入与退出动作的取舍
 
@@ -816,13 +816,13 @@ FSM_ACT_DEF(act_measure)
 
 | 宏 | C51 | SDCC | 其他平台 |
 |---|---|---|---|
-| `FSM_CODE` | `code` | 覆盖为 `__code` | 覆盖为空 |
+| `FSM_CODE` | `code` | `__code` | 空 |
 | `FSM_ROM_PTR` | `code` | `__code` | 空 |
 | `FSM_DATA_PTR` | 空 | 空 | 空 |
 
-`FSM_ROM_PTR` / `FSM_DATA_PTR` 按平台自动展开；`FSM_CODE` 默认写死为 C51 的 `code`，换编译器时在包含 `fsm_platform.h` 之前覆盖它即可（有 `#ifndef` 保护），例如 SDCC 加编译选项 `-DFSM_CODE=__code`，GCC 加 `-DFSM_CODE=`。
+`FSM_CODE` / `FSM_ROM_PTR` / `FSM_DATA_PTR` 都按平台自动展开，也都可以在包含 `fsm_platform.h` 之前用编译选项覆盖（都有 `#ifndef` 保护），例如 `-DFSM_CODE=`。超时计时类型的宽度由 `FSM_TICK_TYPE` 决定（定义在 `fsm.h`）：8051 默认 `u16`，其他平台默认 `unsigned long`，1ms 粒度下约 49.7 天。
 
-**`.c` / `.h` 一行都不用改**，改的只是这一个宏的取值。在 32 位平台上 `FSM_ROM_PTR` 展开为空，`const` 由声明处提供，类型自动变成普通指针。
+**`.c` / `.h` 一行都不用改**，改的只是这几个宏的取值。在 32 位平台上 `FSM_CODE` / `FSM_ROM_PTR` 展开为空，`const` 由声明处提供，类型自动变成普通指针，`const` 数组也自然落进只读段。
 
 8051 上两条实用建议：
 
@@ -844,8 +844,8 @@ FSM_ACT_DEF(act_measure)
 | 电平动作里改了状态，进入/退出动作却没跑 | 电平动作里用了 `FSM_goto`，它故意不触发 ENTRY / EXIT |
 | 主循环调了 `FSM_run`，超时还是不准 | 时间源没在跑（定时器未启动），或 `ticks` 单位与时间源单位不一致 |
 | 一进状态立刻超时 | 手写 `FSM_init` + `attach` 时把 `attach` 写在前面了；改用 `app_fsm_init` 不会出现 |
-| 超时偶发提前几百毫秒 | 时间源读 `u16` 没做临界区保护，发生撕裂读 |
-| 超时该来却不来 | 长时间没调 `FSM_run`，时间差值超出了 `u16` 的表示范围 |
+| 超时偶发提前几百毫秒 | 时间源读取不能单次完成又没做临界区保护（如 8051 上读 `u16`），发生撕裂读 |
+| 超时该来却不来 | 长时间没调 `FSM_run`，时间差值超出了 `FSM_tick_t` 的表示范围 |
 | 超时被莫名推迟 | 期间有事件被 `HANDLED` 了，按设计会重置计时 |
 | 手动调 `FSM_timeout_restart` 后，换了状态的超时值没生效 | 它只重置游标、不重算上限；改 `current_state` 后要用 `FSM_timeout_on_state_change` |
 | 按住按键连跳好几个状态 | 事件是边沿触发，不是电平；采样要做「刚按下」判断 |
@@ -1096,7 +1096,7 @@ void FSM_timeout_on_state_change(FSM_machine_t *sm);
 
 | 类型 | 实际类型 | 用途 |
 |---|---|---|
-| `u8` / `s8` / `u16` / `s16` | 8 / 16 位整数 | 框架只提供这些，没有 32 位 |
+| `u8` / `s8` / `u16` / `s16` | 8 / 16 位整数 | 框架基础类型只提供这些，没有 32 位；超时计时类型由 `FSM_TICK_TYPE` 决定 |
 
 ### 11.2 框架类型
 
@@ -1106,7 +1106,7 @@ void FSM_timeout_on_state_change(FSM_machine_t *sm);
 | `FSM_event_t` | `u8` | 事件 ID |
 | `FSM_ret_t` | `u8` | 动作返回值 |
 | `FSM_action_t` | `FSM_ret_t (*)(void *arg)` | 动作函数指针 |
-| `FSM_tick_t` | `u16` | tick 计数 |
+| `FSM_tick_t` | `FSM_TICK_TYPE`（8051 默认 `u16`，其余平台默认 `unsigned long`） | tick 计数 |
 | `FSM_tick_src_t` | `FSM_tick_t (*)(void)` | 时间源函数 |
 | `FSM_trace_t` | `void (*)(const FSM_trace_info_t *)` | 追踪回调 |
 

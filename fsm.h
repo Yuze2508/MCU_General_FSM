@@ -31,6 +31,25 @@ typedef unsigned short  u16;
 typedef signed short    s16;
 
 /**
+ * @brief 超时计时类型宽度 / Width of the timeout tick type
+ *
+ * 决定 FSM_tick_t 的实际类型，可在包含 fsm.h 之前用 -DFSM_TICK_TYPE=... 覆盖。
+ * 8051 默认保持 16 位：32 位算术要靠库函数，代码量与耗时都会明显上升。
+ * 其余平台默认 32 位，1ms 粒度下可表示约 49.7 天。
+ * Decides the actual type of FSM_tick_t and can be overridden with
+ * -DFSM_TICK_TYPE=... before including fsm.h. On 8051 the default stays 16-bit
+ * because 32-bit arithmetic needs library calls, raising code size and run
+ * time noticeably. Elsewhere the default is 32-bit, about 49.7 days at 1 ms.
+ */
+#ifndef FSM_TICK_TYPE
+  #if defined(__C51__) || defined(SDCC)
+    #define FSM_TICK_TYPE   u16
+  #else
+    #define FSM_TICK_TYPE   unsigned long
+  #endif
+#endif
+
+/**
  * @brief 超时计时类型 / Timeout tick type
  *
  * 单位为一个 tick，物理时长由时间源的计数频率决定：时间源每 1ms 加 1，
@@ -38,7 +57,7 @@ typedef signed short    s16;
  * One tick is one unit of the time source; at 1 kHz, 1 tick = 1 ms.
  * How many ticks fit depends on the width of FSM_tick_t.
  */
-typedef u16 FSM_tick_t;
+typedef FSM_TICK_TYPE FSM_tick_t;
 
 #if (FSM_USE_TIMEOUT == ENA)
 /**
@@ -56,9 +75,11 @@ typedef u16 FSM_tick_t;
  *     Wrapping is allowed; unsigned subtraction keeps the difference correct.
  *   - 会被主循环频繁调用，必须短小、无阻塞，通常只是读一个变量。
  *     Called often from the main loop; must be short and non-blocking.
- *   - 若计数在中断中累加，读取 16 位值时需自行保证原子性，例如读取期间
- *     短暂关闭该中断，避免读到半新半旧的字节组合。
- *     If updated in an ISR, the 16-bit read must be made atomic.
+ *   - 若计数在中断中累加，读取若不能单次完成（例如 8051 上的 16 位要读两次）
+ *     需自行保证原子性，例如读取期间短暂关闭该中断，避免读到半新半旧的组合。
+ *     If updated in an ISR, a read that needs more than one access (a 16-bit
+ *     read takes two on 8051) must be made atomic, e.g. by briefly disabling
+ *     that interrupt, so no half-old half-new value is assembled.
  *
  * @return 当前 tick 计数 / current tick count
  */

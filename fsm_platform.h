@@ -15,13 +15,21 @@
 /**
  * @brief 常量表存放区 / Storage for constant tables
  *
- * 统一写死为 Keil C51 的 code 关键字，不再按平台判断。换用其他编译器时，
- * 在包含本文件之前覆盖即可，例如 SDCC 加编译选项 -DFSM_CODE=__code。
- * Always the Keil C51 code keyword; no platform detection. When porting,
- * override it before including this file, e.g. -DFSM_CODE=__code with SDCC.
+ * 与 FSM_ROM_PTR 一样按平台自动展开：C51 为 code，SDCC 为 __code，其他平台
+ * 为空——ARM/GCC 上 const 数组本身就会落进只读段，不需要额外关键字。
+ * 仍可用 -DFSM_CODE=... 覆盖。
+ * Expands per platform like FSM_ROM_PTR: code on C51, __code on SDCC and empty
+ * elsewhere, since on ARM/GCC a const array already lands in the read-only
+ * section and needs no extra keyword. Still overridable with -DFSM_CODE=...
  */
 #ifndef FSM_CODE
-  #define FSM_CODE      code
+  #if defined(__C51__)
+    #define FSM_CODE   code
+  #elif defined(SDCC)
+    #define FSM_CODE   __code
+  #else
+    #define FSM_CODE
+  #endif
 #endif
 
 /**
