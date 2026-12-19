@@ -33,15 +33,14 @@
 #include "fsm_app.h"
 
 /* ===== 状态机实例 / Machine instance =====
- * 实例由使用者声明，框架不参与，所以存放区也在这里自己写。xdata 是 8051 的
- * 关键字，把结构体放进片外数据区，内部 RAM 只留给栈和临时变量。若所用型号
- * 没有可用的 xdata 空间，去掉该关键字即可。
- * The instance is declared by the user, so its storage class is spelled out
- * here: xdata is an 8051 keyword placing the struct in external data memory and
- * leaving internal RAM to the stack. If the part in use has no usable xdata
- * space, just drop the keyword.
+ * 用 FSM_MACHINE_DEF 声明，存放区由 fsm_platform.h 的 FSM_RAM 决定：8051 上
+ * 展开为 xdata，把结构体放进片外数据区，内部 RAM 只留给栈和临时变量；换到
+ * ARM/GCC 时该关键字自动消失，同一份代码不用改。
+ * Declared with FSM_MACHINE_DEF so the storage class comes from FSM_RAM in
+ * fsm_platform.h: xdata on 8051 (external data memory, leaving internal RAM to
+ * the stack), and no keyword at all on ARM/GCC, so the same code ports as is.
  */
-static FSM_machine_t xdata sm;
+FSM_MACHINE_DEF(sm);
 
 /* ===== 动作函数 / Actions =====
  * 动作放在这里、表放在 fsm_app.c：两个编译单元分开，链接器就不会把表里的
@@ -63,12 +62,12 @@ FSM_ACT_DEF(act_example)
      */
     if (arg == (void *)0)
     {
-        return FSM_RET_HANDLED;
+        return FSM_RET_STAY;
     }
 
     /* 在这里刷新输出，或者投递后续事件：FSM_post(&sm, EV_KEY) */
 
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 
 /* ===== 主函数 / main ===== */

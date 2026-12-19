@@ -70,6 +70,10 @@
   - 12.1 [注册追踪回调](#121-注册追踪回调)
   - 12.2 [回调字段](#122-回调字段)
   - 12.3 [三条约束](#123-三条约束)
+- 第 13 章 [表校验](#第-13-章-表校验)
+  - 13.1 [校验什么](#131-校验什么)
+  - 13.2 [怎么看结果](#132-怎么看结果)
+  - 13.3 [时机与开销](#133-时机与开销)
 
 **附录**
 
@@ -283,7 +287,7 @@ typedef struct {
     FSM_tick_t blink_mark;   /* 上次翻转 LED 的时刻 */
 } app_ctx_t;
 
-static FSM_machine_t sm;    /* 模板 main.c 写成 xdata，见 4.3 */
+FSM_MACHINE_DEF(sm);        /* 展开成 static FSM_machine_t xdata sm，见 4.3 */
 static app_ctx_t     app;
 
 /* ---------- 时间源：1ms 中断里累加，框架只来读它 ---------- */
@@ -333,7 +337,7 @@ FSM_ACT_DEF(act_enter_off)
 {
     (void)arg;                     /* 本动作不用 arg，强制转换仅为消除未引用形参告警 */
     LED = 1;                       /* 熄灭 */
-    return FSM_RET_HANDLED;        /* 只做了动作，不换状态 */
+    return FSM_RET_STAY;        /* 只做了动作，不换状态 */
 }
 
 /* 进入动作（边沿型）：只在进入 ST_ON 那一刻执行一次 */
@@ -341,7 +345,7 @@ FSM_ACT_DEF(act_enter_on)
 {
     (void)arg;                     /* 本动作不用 arg，强制转换仅为消除未引用形参告警 */
     LED = 0;                       /* 点亮 */
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 
 /* 进入动作（边沿型）：只在进入 ST_BLINK 那一刻执行一次，记下慢闪起点 */
@@ -351,7 +355,7 @@ FSM_ACT_DEF(act_enter_blink)
 
     ctx->blink_mark = app_tick_source();
     LED = 0;
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 
 /* 电平动作：只要还停在 ST_BLINK，FSM_run 每轮都调它一次 —— 每 500ms 翻转 LED */
@@ -365,7 +369,7 @@ FSM_ACT_DEF(act_level_blink)
         ctx->blink_mark = now;
         LED = !LED;
     }
-    return FSM_RET_HANDLED;        /* 返回值会被忽略，写什么都行 */
+    return FSM_RET_STAY;        /* 返回值会被忽略，写什么都行 */
 }
 
 /* ---------- 主函数 ---------- */
@@ -446,7 +450,7 @@ enum { EV_KEY = 0x01 };
 
 | 你写的 | 实际存进表里的 | 读法 |
 |---|---|---|
-| `FSM_TRANS(state, event, next, action)` | `{ state, event, next, action }` | 在 `state` 收到 `event` 时执行 `action`，它返回 `TRANSIT` 才去 `next` |
+| `FSM_TRANS(state, event, next, action)` | `{ state, event, next, action }` | 在 `state` 收到 `event` 时执行 `action`，它返回 `MOVE` 才去 `next` |
 | `FSM_TRANS_NULL(state, event, next)` | `{ state, event, next, 0 }` | 在 `state` 收到 `event` 时不执行任何动作，直接去 `next` |
 | `FSM_TRANS_ENTRY(state, action)` | `{ state, FSM_EV_ENTRY, FSM_SAME_STATE, action }` | 进入 `state` 那一刻执行一次 `action` |
 | `FSM_TRANS_EXIT(state, action)` | `{ state, FSM_EV_EXIT, FSM_SAME_STATE, action }` | 离开 `state` 那一刻执行一次 `action` |
@@ -478,7 +482,7 @@ FSM_TRANS_LEVEL(ST_BLINK, act_level_blink);  /* 电平动作行 */
 
 | 约束 | 原因 |
 |---|---|
-| 返回值被忽略，也不重置超时 | 每轮都返回 `HANDLED` 的话，超时永远到不了期 |
+| 返回值被忽略，也不重置超时 | 每轮都返回 `STAY` 的话，超时永远到不了期 |
 | 改状态可以，但要清楚后果 | `FSM_goto` 立即改、不跑进出动作；`FSM_send_event` 投递事件，下一轮走完整转移流程 |
 | 一个状态最多写一条 | `FSM_run` 每轮扫全表，条数越少开销越小 |
 
@@ -488,27 +492,29 @@ FSM_TRANS_LEVEL(ST_BLINK, act_level_blink);  /* 电平动作行 */
 
 | 返回值 | 框架随后做什么 |
 |---|---|
-| `FSM_RET_TRANSIT` | **允许转移**。表项 `next_state` 不是 `FSM_SAME_STATE` 时，真的换过去 |
-| `FSM_RET_HANDLED` | 已处理，**留在当前状态**，但超时计时**重新开始** |
+| `FSM_RET_MOVE` | **允许转移**。表项 `next_state` 不是 `FSM_SAME_STATE` 时，真的换过去 |
+| `FSM_RET_STAY` | 已处理，**否决表项 `next_state`**，留在当前状态，但超时计时**重新开始** |
 | `FSM_RET_UNHANDLED` | 当作没收到这个事件，不换状态，超时计时**继续走** |
 
 这套规则**只对转移行的动作有意义**：
 
-- **边沿动作行**（`FSM_EV_ENTRY` / `FSM_EV_EXIT`）：返回值被框架忽略，`next_state` 必须写 `FSM_SAME_STATE`，所以不会引发二次转移。按习惯写 `HANDLED`。
+- **边沿动作行**（`FSM_EV_ENTRY` / `FSM_EV_EXIT`）：返回值被框架忽略，`next_state` 必须写 `FSM_SAME_STATE`，所以不会引发二次转移。按习惯写 `STAY`。
 - **电平动作行**（`FSM_EV_NONE`）：返回值被直接丢弃，也不影响超时计时。
 
-最常犯的错误：**表里写了 `next_state = ST_ON`，动作却返回 `HANDLED`** → 状态不会变。因为表项里的目标状态只是「允许去哪」，真正决定去不去的是返回值。
+最常犯的错误：**表里写了 `next_state = ST_ON`，动作却返回 `STAY`** → 状态不会变。因为表项里的目标状态只是「允许去哪」，真正决定去不去的是返回值。
+
+两个返回值的名字刻意取得互不相似：`MOVE`（走）/ `STAY`（留）。早期版本叫 `TRANSIT` / `HANDLED`，与 `STAY` 只差几个字母，扫代码时极易把「留在原地」误读成「允许转移」，症状就是状态永远卡在原地、反复重发同一事件。
 
 对照例子：
 
 ```c
 /* 进入动作：next_state 写的是 FSM_SAME_STATE，本来就不换状态，
- * 所以返回 HANDLED 是唯一正确的选择 */
+ * 所以返回 STAY 是唯一正确的选择 */
 FSM_ACT_DEF(act_enter_on)
 {
     (void)arg;                     /* 本动作不用 arg，强制转换仅为消除未引用形参告警 */
     LED = 0;
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 ```
 
@@ -521,7 +527,7 @@ FSM_ACT_DEF(act_key_check)
     {
         return FSM_RET_UNHANDLED;   /* 相当于没按，超时继续计时 */
     }
-    return FSM_RET_TRANSIT;         /* 条件满足，按表里的 next_state 转移 */
+    return FSM_RET_MOVE;         /* 条件满足，按表里的 next_state 转移 */
 }
 ```
 
@@ -530,8 +536,8 @@ FSM_ACT_DEF(act_key_check)
 | 表项 `action` | 动作返回值 | 结果 |
 |---|---|---|
 | 写 `0`（无动作） | —— | `next_state != SAME` 就转移，`== SAME` 就只吞掉事件 |
-| 写了函数 | `TRANSIT` | 转移到 `next_state` |
-| 写了函数 | `HANDLED` / `UNHANDLED` | 不转移 |
+| 写了函数 | `MOVE` | 转移到 `next_state` |
+| 写了函数 | `STAY` / `UNHANDLED` | 不转移 |
 
 返回值只能决定「这一行允不允许转移」，目标状态永远是表里写死的那个。要在运行期换一条规则、或通知别的实例，就得靠 `FSM_send_event` 或 `FSM_goto`——三者的取舍见 [3.7 的「动作结束后怎么走」](#动作结束后怎么走三条路的取舍)。
 
@@ -633,8 +639,8 @@ static FSM_tick_t app_tick_source(void)   /* 例子里就是读 1ms 中断累加
 | 时机 | 说明 |
 |---|---|
 | 两个 `attach` 之后 | 立即以当前时刻为起点 |
-| 成功转移（含 `TRANSIT` + `FSM_SAME_STATE`） | 进入新状态，**按新状态重算上限**并重新计时 |
-| 事件被处理但没换状态（`HANDLED`） | 算一次「有操作」，**只重置游标**，上限本来就不用变 |
+| 成功转移（含 `MOVE` + `FSM_SAME_STATE`） | 进入新状态，**按新状态重算上限**并重新计时 |
+| 事件被处理但没换状态（`STAY`） | 算一次「有操作」，**只重置游标**，上限本来就不用变 |
 | `FSM_goto` | 按新状态重算上限并重新计时 |
 | 手动调 `FSM_timeout_restart` | 只重置游标，**上限保持旧值**；要按当前状态重算请用 `FSM_timeout_on_state_change` |
 | **电平动作** | **不重置**，返回值被忽略 |
@@ -657,7 +663,7 @@ FSM_ACT_DEF(act_enter_blink)
 
     ctx->blink_mark = app_tick_source();   /* 记下起点，慢闪从这里开始算 */
     LED = 0;
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 ```
 
@@ -696,7 +702,7 @@ FSM_TRANS_ENTRY(ST_RUN, act_enter_run),
 | 规则 | 说明 |
 |---|---|
 | 边沿 / 电平行表项的 `next_state` 必须写 `FSM_SAME_STATE` | 它们由内部派发，忽略返回值、不做二次转移 |
-| 初始状态的 ENTRY | 由 `FSM_init`（或 `app_fsm_init`）触发，`arg` 是 `user_data`；之后转移中的 ENTRY / EXIT 拿到的是触发该次转移的事件的 `arg`，用 `FSM_post` 投递时即 `user_data` |
+| 初始状态的 ENTRY | 由 `FSM_init`（或 `app_fsm_init`）触发，`arg` 是 `user_data`；转移过程中的 ENTRY / EXIT 拿到的同样是 `user_data`，与触发这次转移的事件无关 |
 | `FSM_goto` | 强制改状态，**不触发 EXIT / ENTRY**，适合「悄悄改状态」 |
 
 #### 动作结束后怎么走：三条路的取舍
@@ -705,17 +711,17 @@ FSM_TRANS_ENTRY(ST_RUN, act_enter_run),
 
 | 手段 | 它回答的问题 | 代价 |
 |---|---|---|
-| `return FSM_RET_TRANSIT` | 这一行规则**允许**转移，去表里写好的那个 `next_state` | 无额外开销，**首选** |
+| `return FSM_RET_MOVE` | 这一行规则**允许**转移，去表里写好的那个 `next_state` | 无额外开销，**首选** |
 | `FSM_send_event(sm, 事件, arg)` / `FSM_post(sm, 事件)` | 投递一个新事件，下一轮去命中**另一条**规则 | 多占一行表、多耗一轮扫描 |
 | `FSM_goto(sm, 新状态)` | 直接改写 `current_state`，并按新状态重算超时上限 | **不查表、不跑 EXIT / ENTRY、不产生追踪** |
 
 **判定口诀**：问一句「我接下来要走的这条规则，已经在当前表项里写好了吗？」
 
-- **写好了** → `return FSM_RET_TRANSIT`。这是默认答案，绝大多数场景到此为止。
+- **写好了** → `return FSM_RET_MOVE`。这是默认答案，绝大多数场景到此为止。
 - **没写好** → 投递事件。典型情形：要换另一条规则、要带不同的 `arg`、要推迟一轮、要通知**另一个实例**。
 - **要绕过 EXIT / ENTRY 悄悄换** → `FSM_goto`。只在「进出动作确实不该跑」时用。
 
-为什么 `TRANSIT` 有时不够用——两条硬边界：
+为什么 `MOVE` 有时不够用——两条硬边界：
 
 1. **目标状态是编译期常量。** 框架在 `FSM_dispatch` 里按 `new_state = t->next_state` 取目标，动作的返回值只能表达「允许 / 不允许」，**永远选不了动态目标**。要在运行期按数据分流到不同状态，只能投递事件去命中不同的规则行，或 `FSM_goto`。
 2. **返回值只管自己这个实例。** 多状态机协作时「A 机在动作里通知 B 机」，A 返回什么都在 A 自己的 `current_state` 上生效，通知 B 必须 `FSM_send_event(&sm_b, ...)`。
@@ -731,7 +737,7 @@ FSM_TRANS(ST_MEASURE, EV_DONE, ST_REPORT, act_measure)
 FSM_ACT_DEF(act_measure)
 {
     /* ... 测量、出结果 ... */
-    return FSM_RET_TRANSIT;        /* 按表里的 ST_REPORT 走 */
+    return FSM_RET_MOVE;        /* 按表里的 ST_REPORT 走 */
 }
 
 /* 错：同样的需求，自己投递，2 行表项，还多耗一轮 */
@@ -743,7 +749,7 @@ FSM_ACT_DEF(act_measure)
     app_ctx_t *ctx = (app_ctx_t *)arg;   /* 实例地址放在上下文里 */
     /* ... 测量、出结果 ... */
     FSM_send_event(ctx->sm, EV_INTERNAL, arg);
-    return FSM_RET_HANDLED;              /* 本轮不转移，下一轮才走 */
+    return FSM_RET_STAY;              /* 本轮不转移，下一轮才走 */
 }
 ```
 
@@ -788,6 +794,8 @@ FSM_ACT_DEF(act_measure)
 
 `#include "fsm_app.h"` 也要跟着改成 `#include "fsm_led.h"`——这一行最容易被忘，而忘了它，`main.c` 里就会出现「函数隐式声明」的告警，运行时行为未定义。
 
+多个实例的声明统一用 `FSM_MACHINE_DEF(name)`，它展开成 `static FSM_machine_t FSM_RAM name`，存放区由平台决定（8051 上 `FSM_RAM` 是 `xdata`，ARM 上为空），所以同一个 `main.c` 换内核不用改一个字。
+
 ### 4.2 功能开关
 
 三个开关都在 `fsm_platform.h` 里常驻定义，取值只有 `ENA` / `DIS`：
@@ -806,9 +814,11 @@ FSM_ACT_DEF(act_measure)
 |---|---|---|
 | 进入 / 退出动作 | `FSM_USE_ENTRY_EXIT = DIS`：`FSM_fire` 被编掉，`FSM_EV_ENTRY` / `FSM_EV_EXIT` 行不再被派发 | 表里那几行 ENTRY / EXIT 表项——不删也能跑，删掉只是省 ROM |
 | 状态超时 | `FSM_USE_TIMEOUT = DIS`：超时表、两个 `attach` 调用和 `FSM_run` 的第②步一起被编掉，主循环不用改 | 自己写的时间源函数（如 `app_tick_source`）及它在 `fsm_app.h` 里的声明 |
-| 迁移追踪 | `FSM_DEBUG = DIS`（当前默认）：`FSM_trace` 变量与注册赋值一起被编掉 | 不用删；`FSM_TRACE_SET(...)` 自动展开成空语句，回调函数留着也不影响链接，包 `#if` 只是省 ROM |
+| 迁移追踪 + 表校验 | `FSM_DEBUG = DIS`（当前默认）：`FSM_trace`、`FSM_validate`、`FSM_valid_err` / `FSM_valid_row` 一起被编掉 | 不用删；`FSM_TRACE_SET(...)` 自动展开成空语句，回调函数留着也不影响链接，包 `#if` 只是省 ROM |
 
 三个开关都是零成本条件编译：关掉的功能不生成代码，也不占实例 RAM。关掉超时之后，`FSM_run` 里第②步连同计时推进函数一起被编掉，主循环一个字都不用改。
+
+`FSM_DEBUG` 同时管着表校验：`ENA` 时 `FSM_init` 与 `FSM_timeout_attach` 末尾各自动校验一次，结果写进 `FSM_valid_err` / `FSM_valid_row`（见[第 13 章](#第-13-章-表校验)）。调试期把它开成 `ENA`，「表写错了」就从「行为诡异」变成「一个变量里写着的错误码」。
 
 ### 4.3 移植到其他平台
 
@@ -819,15 +829,16 @@ FSM_ACT_DEF(act_measure)
 | `FSM_CODE` | `code` | `__code` | 空 |
 | `FSM_ROM_PTR` | `code` | `__code` | 空 |
 | `FSM_DATA_PTR` | 空 | 空 | 空 |
+| `FSM_RAM` | `xdata` | `__xdata` | 空 |
 
-`FSM_CODE` / `FSM_ROM_PTR` / `FSM_DATA_PTR` 都按平台自动展开，也都可以在包含 `fsm_platform.h` 之前用编译选项覆盖（都有 `#ifndef` 保护），例如 `-DFSM_CODE=`。超时计时类型的宽度由 `FSM_TICK_TYPE` 决定（定义在 `fsm.h`）：8051 默认 `u16`，其他平台默认 `unsigned long`，1ms 粒度下约 49.7 天。
+`FSM_CODE` / `FSM_ROM_PTR` / `FSM_DATA_PTR` / `FSM_RAM` 都按平台自动展开，也都可以在包含 `fsm_platform.h` 之前用编译选项覆盖（都有 `#ifndef` 保护），例如 `-DFSM_CODE=`、`-DFSM_RAM=`。超时计时类型的宽度由 `FSM_TICK_TYPE` 决定（定义在 `fsm.h`）：8051 默认 `u16`，其他平台默认 `unsigned long`，1ms 粒度下约 49.7 天。
 
 **`.c` / `.h` 一行都不用改**，改的只是这几个宏的取值。在 32 位平台上 `FSM_CODE` / `FSM_ROM_PTR` 展开为空，`const` 由声明处提供，类型自动变成普通指针，`const` 数组也自然落进只读段。
 
 8051 上两条实用建议：
 
-- 模板 `main.c` 已经把实例声明在 xdata：`static FSM_machine_t xdata sm;`。现代 8051 内核普遍带片内 XRAM；若所用型号确实没有可用的 XRAM，去掉 `xdata` 即可，实例改落在内部 RAM，代价是更吃紧。换到其他内核时没有 `xdata` 关键字，直接写 `static FSM_machine_t sm;` 就行——框架本身与内核无关。
-- 实例的存放区由使用者在声明处直接写存储区关键字（如 C51 的 `xdata` / `data`），框架不提供存储区包装宏——多一层宏只会让「这个变量到底落在哪块内存」变得含糊。
+- 模板 `main.c` 用 `FSM_MACHINE_DEF(sm)` 声明实例，展开后就是 `static FSM_machine_t xdata sm;`：8051 上实例落进片外数据区，内部 RAM 只留给栈和临时变量。现代 8051 内核普遍带片内 XRAM；若所用型号确实没有可用的 XRAM，在 `fsm_platform.h` 里把 `FSM_RAM` 定义成空（或编译选项 `-DFSM_RAM=`），实例改落内部 RAM，代价是更吃紧。
+- 实例的存放区只在一处定义：`fsm_platform.h` 的 `FSM_RAM`。要改存放区（`data`、`xdata` 或留空），改这一处即可，`main.c` 和所有实例声明都不用动。
 
 ### 4.4 排错清单
 
@@ -836,9 +847,10 @@ FSM_ACT_DEF(act_measure)
 | 事件发出去没反应 | 表里没有 `(当前状态, 该事件)` 这一行；或状态 / 事件 ID 写错；或只调了 `FSM_send_event` 却忘了在之后调 `FSM_run` |
 | `FSM_send_event` 返回 0 | 上一轮投递的事件还没被 `FSM_run` 处理，槽位只存一个事件；先调 `FSM_run` 再投递 |
 | 事件投递了却晚了一轮才生效 | 正常现象：`FSM_send_event` 只登记，派发在下一次 `FSM_run` |
-| 有反应但状态不变 | 动作返回了 `HANDLED`，或返回 `TRANSIT` 但表项写的是 `FSM_SAME_STATE` |
-| 动作里投递了事件，却多耗一轮才转移 | 那条规则已在当前表项写好时不该投递，直接 `return FSM_RET_TRANSIT` 即可 |
-| 进错状态 | 同一 `(状态, 事件)` 写了两行，命中的是第一行 |
+| 有反应但状态不变 | 动作返回了 `STAY`，或返回 `MOVE` 但表项写的是 `FSM_SAME_STATE` |
+| 动作里投递了事件，却多耗一轮才转移 | 那条规则已在当前表项写好时不该投递，直接 `return FSM_RET_MOVE` 即可 |
+| 进错状态 | 同一 `(状态, 事件)` 写了两行，命中的是第一行；`FSM_DEBUG = ENA` 时 `FSM_valid_err` 会报 `FSM_VAL_DUP_RULE` |
+| 上电后行为不对，怀疑是表本身写错 | `FSM_DEBUG = ENA` 后看 `FSM_valid_err` / `FSM_valid_row`，非 0 即表有问题（见[第 13 章](#第-13-章-表校验)） |
 | 超时永远不来 | ① `app_fsm_init` 里那两个 `attach` 还是注释状态；② 该状态 `ticks` 是 0 或不在超时表里；③ 主循环没调 `FSM_run`；④ 转移表里没有 `FSM_EV_TIMEOUT` 那一行 |
 | 电平动作每轮都在跑，但输出不刷新 | 电平行的 `next_state` 没写 `FSM_SAME_STATE`；或事件列误写成业务事件号，被当成转移行 |
 | 电平动作里改了状态，进入/退出动作却没跑 | 电平动作里用了 `FSM_goto`，它故意不触发 ENTRY / EXIT |
@@ -846,7 +858,7 @@ FSM_ACT_DEF(act_measure)
 | 一进状态立刻超时 | 手写 `FSM_init` + `attach` 时把 `attach` 写在前面了；改用 `app_fsm_init` 不会出现 |
 | 超时偶发提前几百毫秒 | 时间源读取不能单次完成又没做临界区保护（如 8051 上读 `u16`），发生撕裂读 |
 | 超时该来却不来 | 长时间没调 `FSM_run`，时间差值超出了 `FSM_tick_t` 的表示范围 |
-| 超时被莫名推迟 | 期间有事件被 `HANDLED` 了，按设计会重置计时 |
+| 超时被莫名推迟 | 期间有事件被 `STAY` 了，按设计会重置计时 |
 | 手动调 `FSM_timeout_restart` 后，换了状态的超时值没生效 | 它只重置游标、不重算上限；改 `current_state` 后要用 `FSM_timeout_on_state_change` |
 | 按住按键连跳好几个状态 | 事件是边沿触发，不是电平；采样要做「刚按下」判断 |
 | 进入动作不执行 | 用了 `FSM_goto`（它故意不触发 ENTRY / EXIT）；或表里漏了 `FSM_EV_ENTRY` 行 |
@@ -861,7 +873,7 @@ FSM_ACT_DEF(act_measure)
 | 文件 | 职责 | 换项目时 |
 |---|---|---|
 | `fsm.h` | 对外接口：类型、结构体、API 声明、宏 | 不改 |
-| `fsm.c` | 实现：查表、事件投递、主机函数 `FSM_run`、超时、追踪 | 不改 |
+| `fsm.c` | 实现：查表、事件投递、主机函数 `FSM_run`、超时、追踪、表校验 | 不改 |
 | `fsm_platform.h` | 存储区宏 + 三个功能开关 | 按需改开关 |
 | `fsm_app.h` | 状态 / 事件编号、动作原型、表声明、初始化函数声明 | 必改 |
 | `fsm_app.c` | 转移表（含边沿 / 电平动作行）、超时表、初始化函数 `app_fsm_init` | 必改 |
@@ -911,7 +923,7 @@ void FSM_init(FSM_machine_t *sm,
 | `initial_state` | 上电后从哪个状态开始 |
 | `table` | 转移表，必须是常量区的数组名 |
 | `table_size` | 表项条数，一律写 `FSM_TABLE_SIZE(table)` |
-| `user_data` | 用户数据指针，会作为初始 ENTRY 动作的 `arg` 传入一次 |
+| `user_data` | 用户数据指针；初始 ENTRY 以及所有超时 / 电平 / 进入 / 退出动作都以它作为 `arg` |
 
 返回：无。
 
@@ -966,7 +978,7 @@ FSM_ret_t FSM_run(FSM_machine_t *sm);
 
 返回：本轮事件或超时事件的派发结果；都没触发时返回 `FSM_RET_UNHANDLED`。
 
-超时动作与电平动作收到的 `arg` 一律是 `user_data`，即 `FSM_init` / `app_fsm_init` 传进去的上下文指针，没有第二个参数能覆盖它。
+超时动作、电平动作和进入/退出动作收到的 `arg` 一律是 `user_data`，即 `FSM_init` / `app_fsm_init` 传进去的上下文指针，没有第二个参数能覆盖它；只有转移动作收到的是 `FSM_send_event` 投递时携带的事件参数。
 
 ### 7.2 内部顺序与返回值
 
@@ -1044,7 +1056,7 @@ void FSM_timeout_on_state_change(FSM_machine_t *sm);
 
 | 宏 | 说明 |
 |---|---|
-| `FSM_TRANS(state, event, next, action)` | 在 `state` 收到 `event` 时执行 `action`，它返回 `TRANSIT` 才去 `next` |
+| `FSM_TRANS(state, event, next, action)` | 在 `state` 收到 `event` 时执行 `action`，它返回 `MOVE` 才去 `next` |
 | `FSM_TRANS_NULL(state, event, next)` | 在 `state` 收到 `event` 时不执行动作（`action` 填 `0`），直接去 `next` |
 | `FSM_TRANS_ENTRY(state, action)` | 进入 `state` 时执行一次 `action`；`event` 与 `next` 由宏填死 |
 | `FSM_TRANS_EXIT(state, action)` | 离开 `state` 时执行一次 `action`；`event` 与 `next` 由宏填死 |
@@ -1143,7 +1155,7 @@ FSM_TRACE_SET(my_trace);    /* 注册；FSM_TRACE_SET(0) 取消追踪 */
 
 ### 12.3 三条约束
 
-- **只在真的换了状态之后触发一次。** 事件没人处理、动作返回 `HANDLED`、`TRANSIT` 但目标是 `FSM_SAME_STATE`，这三种都不产生追踪。
+- **只在真的换了状态之后触发一次。** 事件没人处理、动作返回 `STAY`、`MOVE` 但目标是 `FSM_SAME_STATE`，这三种都不产生追踪。
 - `evt` 是分辨「超时跳转」和「按键跳转」的唯一依据：
 
 ```
@@ -1152,6 +1164,58 @@ FSM_TRACE_SET(my_trace);    /* 注册；FSM_TRACE_SET(0) 取消追踪 */
 ```
 
 - `info` 在派发过程的栈上，回调一返回就失效，**不能存指针留着以后用**；也不要在回调里再调 `FSM_run`（会重入派发）。在回调里投递事件（`FSM_send_event`）是安全的，它只会留到下一轮处理。
+
+---
+
+## 第 13 章 表校验
+
+默认关闭，跟追踪一起由 `FSM_DEBUG` 控制。它针对的是框架最根子上的毛病：**表写错了不会报错，只会行为不对**。打开之后，`FSM_init` 与 `FSM_timeout_attach` 末尾各自动校验一次，把「查不出来的错」变成一个错误码。
+
+### 13.1 校验什么
+
+`FSM_validate(sm, &row)` 只读扫描两张表，不执行动作、不改动实例：
+
+| 错误码 | 含义 | 典型成因 |
+|---|---|---|
+| `FSM_VAL_OK` | 通过 | —— |
+| `FSM_VAL_EMPTY_TABLE` | 转移表为空或没绑定 | `FSM_init` 传了 NULL 或 0 |
+| `FSM_VAL_BAD_STATE` | 状态列或初始状态写成 `FSM_SAME_STATE` | 行首状态漏填；`FSM_init` 初值传错 |
+| `FSM_VAL_DUP_RULE` | 同一 `(状态, 事件)` 出现两次 | 复制行没改事件号。`FSM_find` 只认第一条，后一条永远查不到 |
+| `FSM_VAL_DEAD_RULE` | 转移行既不换状态、也没有动作 | 写了 `FSM_TRANS_NULL` 而目标是 `FSM_SAME_STATE` |
+| `FSM_VAL_EDGE_NEXT` | ENTRY / EXIT 行的 `next_state` 不是 `FSM_SAME_STATE` | 手写表项时 `next_state` 没填 `FSM_SAME_STATE` |
+| `FSM_VAL_EDGE_NO_ACTION` | ENTRY / EXIT 行没有动作 | 写成 `FSM_TRANS_ENTRY(st, 0)` |
+| `FSM_VAL_LEVEL_NEXT` | 电平行的 `next_state` 不是 `FSM_SAME_STATE` | 电平行被写成了转移行 |
+| `FSM_VAL_LEVEL_NO_ACTION` | 电平行没有动作 | 写成 `FSM_TRANS_LEVEL(st, 0)` |
+| `FSM_VAL_TIMEOUT_DUP` | 超时表里同一状态登记两次 | 复制超时行没改状态 |
+| `FSM_VAL_TIMEOUT_NO_ROW` | 登记了超时，转移表却没有对应的 `FSM_EV_TIMEOUT` 行 | 只填了 `FSM_TIMEOUT(st, n)`，忘了写到期后去哪 |
+
+下面这些**不算错**，不要照着错误码去改表：
+
+- 电平行允许同一状态写多条，每轮全部执行，所以不参与重复判定；
+- `FSM_TIMEOUT(st, 0)` 表示该状态不限时，合法；
+- 没在超时表里登记的状态不报错，它只是不参与超时。
+
+### 13.2 怎么看结果
+
+不用自己调 `FSM_validate`，初始化之后直接看两个全局变量：
+
+```c
+if (FSM_valid_err != FSM_VAL_OK)
+{
+    /* FSM_valid_row 是出错位置：表项类错误为转移表下标，
+     * FSM_VAL_TIMEOUT_* 为超时表下标，无具体位置时为 FSM_VAL_NO_ROW */
+    uart_printf("FSM table error %d at row %d\r\n",
+                FSM_valid_err, FSM_valid_row);
+}
+```
+
+最省事的用法是在 `app_fsm_init` 之后打个断点看一眼，或者用 LED / 串口把错误码吐出来。**多实例共用这两个变量，值以最后一次初始化的实例为准**——多个实例时，初始化完一个就看一个，别等全部初始化完再一起看。
+
+### 13.3 时机与开销
+
+- **自动调用**：`FSM_init` 末尾一次，`FSM_timeout_attach` 末尾再一次（超时表相关的两项只有绑定之后才查得到）。
+- **只在 `FSM_DEBUG == ENA` 时存在**：`DIS` 时函数体、两个结果变量和两处调用整段被编掉，正常固件 ROM / RAM 零占用。
+- 复杂度 O(n²)，但只在初始化跑一次，与主循环无关；表上百行也只是上电时多花一点时间。
 
 ---
 

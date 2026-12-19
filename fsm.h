@@ -197,18 +197,51 @@ typedef struct FSM_machine_t {
 } FSM_machine_t;
 
 /**
+ * @brief 定义一个状态机实例 / Define a state machine instance
+ *
+ * 展开为 static FSM_machine_t FSM_RAM name：存放区由平台头文件决定，C51 落在
+ * xdata，ARM/GCC 就是普通静态区。把「实例该放哪个存储区」这件平台相关的事从
+ * 用户代码里拿掉，同一份 main.c 可同时在 8051 与 Cortex-M 上编译。
+ * Expands to static FSM_machine_t FSM_RAM name. The storage area comes from the
+ * platform header: xdata on C51, a plain static on ARM/GCC. This keeps the
+ * platform-specific part out of user code, so one main.c builds on both.
+ *
+ * @note 宏本身不含分号，用法与普通声明一致 / No semicolon inside the macro:
+ *       FSM_MACHINE_DEF(sm);    ->    static FSM_machine_t xdata sm;
+ * @note 需要跨文件可见时不用本宏，另行写 extern 声明。
+ *       For cross-file visibility declare the instance with extern instead.
+ */
+#define FSM_MACHINE_DEF(name)   static FSM_machine_t FSM_RAM name
+
+/**
  * @brief 动作返回值 / Action return values
  *
- * C89 中枚举常量的类型为 int，赋给 FSM_ret_t(u8) 属合法的隐式转换，无需强转。
- * In C89 enum constants have type int; assigning to FSM_ret_t (u8) is a legal
- * implicit conversion and needs no cast.
+ * @note 返回值与表项 next_state 的优先级 / Priority over the table's next_state:
+ *       动作的返回值比表里写好的 next_state 更高。返回 FSM_RET_STAY 会**否决**
+ *       表里的 next_state，状态原地不动（只重启超时计时）；返回 FSM_RET_MOVE
+ *       时才按 next_state 真正转移。
+ *       The action's return value outranks the table's next_state. FSM_RET_STAY
+ *       **vetoes** the written next_state and keeps the state (only the timeout
+ *       restarts); FSM_RET_MOVE follows next_state and really transitions.
+ * @note 为什么两个名字故意长得不像 / Why the two names are deliberately unlike:
+ *       STAY 与 MOVE 作用相反，若名字相近（旧版 TRANSIT / HANDLED 只差几个
+ *       字母），一眼扫过极易误读，症状是「动作返回了 STAY，状态永远卡在原
+ *       地」。所以这里刻意用 MOVE（走）/ STAY（留）这两个互不相似的词。
+ *       STAY and MOVE do opposite things; with look-alike names (the old
+ *       TRANSIT / HANDLED) a glance could easily misread one for the other,
+ *       whose symptom is "the action returned STAY and the state never left".
+ *       MOVE (go) and STAY (stay) are therefore chosen to look unlike.
+ * @note C89 中枚举常量的类型为 int，赋给 FSM_ret_t(u8) 属合法的隐式转换，无需强转。
+ *       In C89 enum constants have type int; assigning to FSM_ret_t (u8) is a
+ *       legal implicit conversion and needs no cast.
  */
 enum FSM_ret_val {
-    FSM_RET_TRANSIT   = 0,   /**< 动作成功，允许转移 / Success, transition allowed.
+    FSM_RET_MOVE      = 0,   /**< 动作成功，按表项 next_state 转移 / Success, follow next_state.
                               *   表项 next_state 写 FSM_SAME_STATE 时不换状态，但超时
                               *   计时仍会重启。With FSM_SAME_STATE no transition, but
                               *   the timeout is still restarted. */
-    FSM_RET_HANDLED   = 1,   /**< 事件已处理，保持当前状态 / Handled, stay in current state */
+    FSM_RET_STAY      = 1,   /**< 事件已处理，否决 next_state，留在当前状态 /
+                              *   Handled; vetoes next_state, stays in current state */
     FSM_RET_UNHANDLED = 2    /**< 无匹配表项或动作声明不处理 / No match or action declined */
 };
 
@@ -328,7 +361,7 @@ FSM_state_t FSM_current_state(const FSM_machine_t *sm);
  *       「动作内更新状态、下一轮才执行新状态动作」是自然结果，不会递归派发。
  *       Events posted inside an action are handled on the next cycle, so a
  *       state updated inside an action takes effect on the next cycle.
- * @note 电平动作的返回值被忽略，也不影响超时计时，否则每轮返回 HANDLED 会让
+ * @note 电平动作的返回值被忽略，也不影响超时计时，否则每轮返回 STAY 会让
  *       超时永不触发。
  *       Level action return values are ignored and never reset the timeout.
  * @note 超时功能关闭（FSM_USE_TIMEOUT == DIS）时自动跳过第 ② 步。
@@ -336,15 +369,89 @@ FSM_state_t FSM_current_state(const FSM_machine_t *sm);
  *
  * @param sm 实例指针 / machine instance
  *
- * @note 超时动作与电平动作收到的 arg 一律是 sm->user_data，即 FSM_init 传入
- *       的上下文指针；待处理事件的参数在 FSM_send_event 投递时就已确定。
- *       Timeout and level actions always receive sm->user_data, the context
- *       pointer given to FSM_init; a pending event keeps the argument it was
- *       posted with.
+ * @note 超时动作、电平动作、进入/退出动作收到的 arg 一律是 sm->user_data，
+ *       即 FSM_init 传入的上下文指针；只有「转移动作」拿到的是待处理事件在
+ *       FSM_send_event 投递时携带的参数。因此进入/退出动作里可以放心把 arg
+ *       当作上下文结构体指针使用。
+ *       Timeout, level and entry/exit actions always receive sm->user_data, the
+ *       context pointer given to FSM_init; only the transition action receives
+ *       the argument carried by the pending event. Entry/exit actions may thus
+ *       treat arg as the context struct pointer without any doubt.
  * @return 本轮事件或超时事件的派发结果；都没触发时返回 FSM_RET_UNHANDLED
  *         dispatch result of the event or timeout, else FSM_RET_UNHANDLED
  */
 FSM_ret_t FSM_run(FSM_machine_t *sm);
+
+#if (FSM_DEBUG == ENA)
+/* ---- 表校验 / Table validation ---- */
+
+/**
+ * @brief 表校验结果 / Table validation results
+ *
+ * 这些错误都不会崩溃、不会报错，只会让行为不对，所以由本函数在启动时一次
+ * 性扫出来。None of these errors crashes or warns; they merely misbehave, which
+ * is why this function scans for them once at start-up.
+ */
+enum FSM_validate_err {
+    FSM_VAL_OK              = 0,   /**< 通过 / Passed */
+    FSM_VAL_EMPTY_TABLE     = 1,   /**< 转移表为空或未绑定 / table NULL or table_size 0 */
+    FSM_VAL_BAD_STATE       = 2,   /**< 状态列或初始状态写成 FSM_SAME_STATE /
+                                    *   state column or initial state is FSM_SAME_STATE */
+    FSM_VAL_DUP_RULE        = 3,   /**< 同一 (状态, 事件) 出现两次，后一条永远查不到 /
+                                    *   duplicate (state, event); the later row never matches */
+    FSM_VAL_DEAD_RULE       = 4,   /**< 转移行的 next_state 为 SAME_STATE 且动作为 NULL，
+                                    *   这一行什么也不做 / transition row with SAME_STATE and
+                                    *   NULL action: it does nothing at all */
+    FSM_VAL_EDGE_NEXT       = 5,   /**< ENTRY/EXIT 行的 next_state 不为 SAME_STATE /
+                                    *   ENTRY/EXIT row with a next_state */
+    FSM_VAL_EDGE_NO_ACTION  = 6,   /**< ENTRY/EXIT 行没有动作 / ENTRY/EXIT row without action */
+    FSM_VAL_LEVEL_NEXT      = 7,   /**< 电平行的 next_state 不为 SAME_STATE /
+                                    *   level row with a next_state */
+    FSM_VAL_LEVEL_NO_ACTION = 8,   /**< 电平行没有动作 / level row without action */
+    FSM_VAL_TIMEOUT_DUP     = 9,   /**< 超时表重复登记同一状态 / duplicate state in timeout table */
+    FSM_VAL_TIMEOUT_NO_ROW  = 10,  /**< 超时表登记了某状态，转移表却没有对应的
+                                    *   FSM_EV_TIMEOUT 行，到期后什么都不会发生 /
+                                    *   timeout registered but no FSM_EV_TIMEOUT row, so
+                                    *   expiry does nothing */
+    FSM_VAL_NO_ROW          = 0xFF /**< 无具体出错位置 / no specific offending row */
+};
+
+/**
+ * @brief 校验状态表与超时表 / Validate the transition and timeout tables
+ *
+ * 纯静态扫描：不执行动作、不改变实例状态，只在初始化阶段调用一次。检查项
+ * 见 FSM_validate_err，逐条都是「写错了也不会报错、只会行为不对」的那类。
+ * Pure static scan: runs no action and leaves the instance untouched. Call once
+ * at start-up. The checks are listed in FSM_validate_err and are exactly the
+ * kind that never warn but silently misbehave.
+ *
+ * @param sm      实例指针，必须已绑定转移表 / instance with a bound table
+ * @param bad_row 出错位置：表项类错误为转移表下标，FSM_VAL_TIMEOUT_* 为超时表
+ *                下标，无具体位置时为 FSM_VAL_NO_ROW；传 NULL 表示不关心
+ *                Offending index: transition-table index, or timeout-table
+ *                index for FSM_VAL_TIMEOUT_*; FSM_VAL_NO_ROW when not
+ *                applicable. NULL means "not interested".
+ * @return FSM_VAL_OK 表示表自洽，否则为 FSM_validate_err 之一
+ *         FSM_VAL_OK when the tables are consistent, else a FSM_validate_err
+ *
+ * @note 超时表相关检查需要先绑定超时表，因此本函数在 FSM_init 与
+ *       FSM_timeout_attach 末尾各自动调用一次，结果写入 FSM_valid_err /
+ *       FSM_valid_row，调试时直接查看这两个变量即可，不必手工调用。
+ *       The timeout checks need a bound timeout table, so this function is
+ *       called automatically at the end of FSM_init and FSM_timeout_attach and
+ *       stores its result in FSM_valid_err / FSM_valid_row. Inspecting those
+ *       two variables is enough; no manual call is required.
+ * @note 多实例共用这两个结果变量，以最后一次初始化的实例为准。
+ *       The two result variables are shared, so they reflect the instance
+ *       initialized last.
+ */
+u8 FSM_validate(const FSM_machine_t *sm, u8 *bad_row);
+
+/** @brief 最近一次校验的错误码 / Error code of the latest validation run */
+extern u8 FSM_valid_err;
+/** @brief 最近一次校验的出错位置 / Offending row of the latest validation run */
+extern u8 FSM_valid_row;
+#endif
 
 #if (FSM_USE_TIMEOUT == ENA)
 /* ---- 超时 API / Timeout API ---- */

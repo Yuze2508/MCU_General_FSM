@@ -19,6 +19,16 @@
  * clear it. While NULL nothing is printed.
  */
 FSM_trace_t FSM_trace = (FSM_trace_t)0;
+
+/**
+ * @brief 最近一次表校验结果 / Result of the latest table validation
+ *
+ * 由 FSM_init 与 FSM_timeout_attach 末尾自动填写，初值为「通过、无出错行」。
+ * Filled automatically at the end of FSM_init and FSM_timeout_attach; the
+ * initial value means "passed, no offending row".
+ */
+u8 FSM_valid_err = FSM_VAL_OK;
+u8 FSM_valid_row = FSM_VAL_NO_ROW;
 #endif
 
 #if (FSM_USE_ENTRY_EXIT == ENA)
@@ -70,6 +80,163 @@ static const FSM_trans_t FSM_ROM_PTR *FSM_find(FSM_machine_t *sm,
     return (const FSM_trans_t FSM_ROM_PTR *)0;
 }
 
+#if (FSM_DEBUG == ENA)
+/**
+ * @brief 校验状态表与超时表 / Validate the transition and timeout tables
+ *
+ * 详见 fsm.h 中的接口说明。/ See the declaration in fsm.h for details.
+ *
+ * @note 全程只读，不改动实例；复杂度 O(n^2)，但只在初始化阶段跑一次，
+ *       且 FSM_DEBUG == DIS 时整段不参与编译。
+ *       Read-only with respect to the instance. The O(n^2) cost is paid once
+ *       at start-up, and the whole block is not compiled when FSM_DEBUG == DIS.
+ */
+u8 FSM_validate(const FSM_machine_t *sm, u8 *bad_row)
+{
+    const FSM_trans_t FSM_ROM_PTR *p;
+    const FSM_trans_t FSM_ROM_PTR *q;
+    u8 i;
+    u8 m;
+
+    if (bad_row != (u8 *)0)
+    {
+        *bad_row = FSM_VAL_NO_ROW;
+    }
+
+    if ((sm->trans_table == (const FSM_trans_t FSM_ROM_PTR *)0) ||
+        (sm->table_size == 0))
+    {
+        return FSM_VAL_EMPTY_TABLE;
+    }
+
+    /* 初始状态不能是保留值，否则第一轮 dispatch 就查不到任何表项 */
+    if (sm->current_state == FSM_SAME_STATE)
+    {
+        return FSM_VAL_BAD_STATE;
+    }
+
+    for (i = 0; i < sm->table_size; i++)
+    {
+        p = sm->trans_table + i;
+
+        if (p->state == FSM_SAME_STATE)
+        {
+            if (bad_row != (u8 *)0) { *bad_row = i; }
+            return FSM_VAL_BAD_STATE;
+        }
+
+        if (p->event == FSM_EV_NONE)
+        {
+            /* 电平行每轮无条件执行，next_state 这一列不参与任何逻辑，
+             * 写成转移目标只会误导读者。
+             * A level row runs unconditionally every cycle; its next_state
+             * column takes part in nothing and only misleads the reader. */
+            if (p->next_state != FSM_SAME_STATE)
+            {
+                if (bad_row != (u8 *)0) { *bad_row = i; }
+                return FSM_VAL_LEVEL_NEXT;
+            }
+            if (p->action == (FSM_action_t)0)
+            {
+                if (bad_row != (u8 *)0) { *bad_row = i; }
+                return FSM_VAL_LEVEL_NO_ACTION;
+            }
+        }
+        else if ((p->event == FSM_EV_ENTRY) || (p->event == FSM_EV_EXIT))
+        {
+            /* 进入/退出动作的目标状态由触发它的那次转移决定，本行说了不算 */
+            if (p->next_state != FSM_SAME_STATE)
+            {
+                if (bad_row != (u8 *)0) { *bad_row = i; }
+                return FSM_VAL_EDGE_NEXT;
+            }
+            if (p->action == (FSM_action_t)0)
+            {
+                if (bad_row != (u8 *)0) { *bad_row = i; }
+                return FSM_VAL_EDGE_NO_ACTION;
+            }
+        }
+        else
+        {
+            /* 转移行：既不改状态也不做动作，等于这一行不存在 */
+            if ((p->next_state == FSM_SAME_STATE) &&
+                (p->action == (FSM_action_t)0))
+            {
+                if (bad_row != (u8 *)0) { *bad_row = i; }
+                return FSM_VAL_DEAD_RULE;
+            }
+        }
+
+        /* 重复行：FSM_find 只返回第一条，后一条永远查不到。电平行的动作
+         * 本来就允许同一状态写多条（每轮全跑），故不参与重复判定。
+         * FSM_find returns the first match, so a duplicate row never runs.
+         * Level rows are exempt: several per state are legal by design. */
+        for (m = 0; m < i; m++)
+        {
+            q = sm->trans_table + m;
+            if ((q->state == p->state) && (q->event == p->event) &&
+                (p->event != FSM_EV_NONE))
+            {
+                if (bad_row != (u8 *)0) { *bad_row = i; }
+                return FSM_VAL_DUP_RULE;
+            }
+        }
+    }
+
+#if (FSM_USE_TIMEOUT == ENA)
+    if (sm->timeout_table != (const FSM_timeout_t FSM_ROM_PTR *)0)
+    {
+        for (i = 0; i < sm->timeout_table_size; i++)
+        {
+            const FSM_timeout_t FSM_ROM_PTR *t;
+            u8 k;
+            u8 has_row;
+
+            t = sm->timeout_table + i;
+
+            for (k = 0; k < i; k++)
+            {
+                if ((sm->timeout_table + k)->state == t->state)
+                {
+                    if (bad_row != (u8 *)0) { *bad_row = i; }
+                    return FSM_VAL_TIMEOUT_DUP;
+                }
+            }
+
+            /* ticks 为 0 表示该状态不限时，属于合法写法 */
+            if (t->ticks == 0)
+            {
+                continue;
+            }
+
+            /* 登记了超时却查不到 FSM_EV_TIMEOUT 行：到期后 FSM_tick 会把游标
+             * 前移、dispatch 返回 UNHANDLED，什么都不会发生，极难察觉。
+             * A registered timeout with no FSM_EV_TIMEOUT row: on expiry the
+             * cursor advances and dispatch returns UNHANDLED, so nothing
+             * happens at all, which is very hard to notice. */
+            has_row = 0;
+            for (k = 0; k < sm->table_size; k++)
+            {
+                if (((sm->trans_table + k)->state == t->state) &&
+                    ((sm->trans_table + k)->event == FSM_EV_TIMEOUT))
+                {
+                    has_row = 1;
+                    break;
+                }
+            }
+            if (has_row == 0)
+            {
+                if (bad_row != (u8 *)0) { *bad_row = i; }
+                return FSM_VAL_TIMEOUT_NO_ROW;
+            }
+        }
+    }
+#endif
+
+    return FSM_VAL_OK;
+}
+#endif
+
 /**
  * @brief 初始化状态机 / Initialize a state machine
  *
@@ -104,6 +271,16 @@ void FSM_init(FSM_machine_t *sm,
      * FSM_init 是唯一的初始化入口，所以初始状态必然收到一次进入动作。 */
     FSM_fire(sm, initial_state, FSM_EV_ENTRY, sm->user_data);
 #endif
+
+#if (FSM_DEBUG == ENA)
+    /* 初始化即体检：表里的静默错误在这一刻暴露，结果写进两个全局变量，
+     * 调试时直接看 FSM_valid_err / FSM_valid_row 即可，不必手工调用。
+     * 此时超时表尚未绑定，超时相关的检查会留到 FSM_timeout_attach 再跑。
+     * Validate on init so silently wrong tables surface right away; the result
+     * goes into the two globals. The timeout table is not bound yet, so the
+     * timeout checks are left to FSM_timeout_attach. */
+    FSM_valid_err = FSM_validate(sm, &FSM_valid_row);
+#endif
 }
 
 /**
@@ -133,11 +310,11 @@ static FSM_ret_t FSM_dispatch(FSM_machine_t *sm, FSM_event_t evt, void *arg)
     else
     {
         /* NULL 动作：next 不是 SAME 时无条件转移，否则只吞掉事件 */
-        ret = (t->next_state != FSM_SAME_STATE) ? FSM_RET_TRANSIT
-                                                 : FSM_RET_HANDLED;
+        ret = (t->next_state != FSM_SAME_STATE) ? FSM_RET_MOVE
+                                                 : FSM_RET_STAY;
     }
 
-    if ((ret == FSM_RET_TRANSIT) && (t->next_state != FSM_SAME_STATE))
+    if ((ret == FSM_RET_MOVE) && (t->next_state != FSM_SAME_STATE))
     {
         FSM_state_t old_state;
         FSM_state_t new_state;
@@ -146,7 +323,13 @@ static FSM_ret_t FSM_dispatch(FSM_machine_t *sm, FSM_event_t evt, void *arg)
         new_state = t->next_state;
 
 #if (FSM_USE_ENTRY_EXIT == ENA)
-        FSM_fire(sm, old_state, FSM_EV_EXIT, arg);   /* 退出旧状态 / leave old state */
+        /* 进入/退出动作一律以 user_data 为参数：它们描述的是「状态」，与触发
+         * 本次转移的事件无关。若把事件参数透传过去，带参数的事件会让进入/
+         * 退出动作收到一个类型完全不同的指针。
+         * Entry/exit actions always receive user_data: they describe the state,
+         * not the event that caused the transition. Forwarding the event
+         * argument would hand a differently-typed pointer to them. */
+        FSM_fire(sm, old_state, FSM_EV_EXIT, sm->user_data);   /* 退出旧状态 / leave old state */
 #endif
 
         sm->current_state = new_state;
@@ -157,7 +340,7 @@ static FSM_ret_t FSM_dispatch(FSM_machine_t *sm, FSM_event_t evt, void *arg)
 #endif
 
 #if (FSM_USE_ENTRY_EXIT == ENA)
-        FSM_fire(sm, new_state, FSM_EV_ENTRY, arg);  /* 进入新状态 / enter new state */
+        FSM_fire(sm, new_state, FSM_EV_ENTRY, sm->user_data);  /* 进入新状态 / enter new state */
 #endif
 
 #if (FSM_DEBUG == ENA)
@@ -323,7 +506,11 @@ FSM_ret_t FSM_run(FSM_machine_t *sm)
  * @param sm  实例指针 / machine instance
  * @param st  目标状态 / target state
  * @param evt FSM_EV_ENTRY 或 FSM_EV_EXIT / entry or exit event
- * @param arg 传给动作函数的参数 / argument passed to the action
+ * @param arg 传给动作函数的参数；调用点一律传 sm->user_data，使进入/退出
+ *            动作收到的始终是上下文指针，而不是触发转移的事件参数
+ *            argument passed to the action; call sites always pass
+ *            sm->user_data, so entry/exit actions always receive the context
+ *            pointer rather than the event argument that caused the transition
  */
 static void FSM_fire(FSM_machine_t *sm,
                      FSM_state_t st,
@@ -414,6 +601,11 @@ void FSM_timeout_attach(FSM_machine_t *sm,
     sm->timeout_table      = table;
     sm->timeout_table_size = table_size;
     FSM_timeout_on_state_change(sm);
+
+#if (FSM_DEBUG == ENA)
+    /* 超时表绑定后重新体检一次，这次会连「登记了超时却没有超时行」一起查 */
+    FSM_valid_err = FSM_validate(sm, &FSM_valid_row);
+#endif
 }
 
 /**

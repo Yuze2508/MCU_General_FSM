@@ -62,6 +62,32 @@
 #endif
 
 /**
+ * @brief 状态机实例的存放区 / Storage area of a machine instance
+ *
+ * 与 FSM_CODE / FSM_ROM_PTR 同一套机制。C51 的默认编译模式把普通变量放进
+ * data 区（仅 128 字节，最紧张的资源），而实例本身有十几个字节且含多个指针
+ * 成员，通常应放 xdata；SDCC 对应 __xdata；ARM/GCC 不做这种区分，展开为空。
+ * 仍可用 -DFSM_RAM=... 覆盖。
+ * Same mechanism as FSM_CODE / FSM_ROM_PTR. Under C51's default memory model
+ * plain variables land in the 128-byte data area, the scarcest resource, while
+ * an instance is a dozen-plus bytes with several pointer members and usually
+ * belongs in xdata; SDCC uses __xdata; ARM/GCC make no such distinction and
+ * expand it to nothing. Overridable with -DFSM_RAM=...
+ *
+ * @note 只在定义实例时使用，配合 FSM_MACHINE_DEF 即可，见 fsm.h。
+ *       Used only when defining an instance, together with FSM_MACHINE_DEF.
+ */
+#ifndef FSM_RAM
+  #if defined(__C51__)
+    #define FSM_RAM   xdata
+  #elif defined(SDCC)
+    #define FSM_RAM   __xdata
+  #else
+    #define FSM_RAM
+  #endif
+#endif
+
+/**
  * @brief 功能启停值 / Feature switch values
  */
 #ifndef DIS
@@ -90,6 +116,13 @@
  * @note 用合成事件 FSM_EV_ENTRY / FSM_EV_EXIT 实现，每次转移多 2 次查表，
  *       不额外占用 RAM。/ Implemented via synthetic events; costs 2 extra
  *       lookups per transition and no extra RAM.
+ * @note 进入/退出动作收到的 arg 恒为 sm->user_data（上下文指针），**不是**
+ *       触发本次转移的事件参数。事件参数只传给转移动作本身，因此进入/退出
+ *       动作里可以无条件把 arg 当上下文结构体指针用。
+ *       Entry/exit actions always receive sm->user_data (the context pointer),
+ *       **never** the argument of the event that caused the transition. That
+ *       argument goes to the transition action only, so entry/exit actions may
+ *       always treat arg as the context struct pointer.
  */
 #define FSM_USE_ENTRY_EXIT   ENA
 

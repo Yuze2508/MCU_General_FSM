@@ -70,6 +70,10 @@
   - 12.1 [Registering the trace callback](#121-registering-the-trace-callback)
   - 12.2 [Callback fields](#122-callback-fields)
   - 12.3 [Three constraints](#123-three-constraints)
+- Chapter 13 [Table validation](#chapter-13-table-validation)
+  - 13.1 [What is checked](#131-what-is-checked)
+  - 13.2 [Reading the result](#132-reading-the-result)
+  - 13.3 [When it runs and what it costs](#133-when-it-runs-and-what-it-costs)
 
 **Appendix**
 
@@ -292,7 +296,7 @@ typedef struct {
     FSM_tick_t blink_mark;   /* last time the LED was toggled */
 } app_ctx_t;
 
-static FSM_machine_t sm;    /* the template's main.c uses xdata; see 4.3 */
+FSM_MACHINE_DEF(sm);        /* expands to static FSM_machine_t xdata sm; see 4.3 */
 static app_ctx_t     app;
 
 /* ---------- Tick source: accumulated in the 1 ms ISR, the framework only reads it ---------- */
@@ -343,7 +347,7 @@ FSM_ACT_DEF(act_enter_off)
 {
     (void)arg;                     /* arg unused; the cast only silences the unused-parameter warning */
     LED = 1;                       /* off */
-    return FSM_RET_HANDLED;        /* action only, no state change */
+    return FSM_RET_STAY;        /* action only, no state change */
 }
 
 /* Entry action (edge type): runs once, only at the moment ST_ON is entered */
@@ -351,7 +355,7 @@ FSM_ACT_DEF(act_enter_on)
 {
     (void)arg;                     /* arg unused; the cast only silences the unused-parameter warning */
     LED = 0;                       /* on */
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 
 /* Entry action (edge type): runs once at the moment ST_BLINK is entered; records the blink origin */
@@ -361,7 +365,7 @@ FSM_ACT_DEF(act_enter_blink)
 
     ctx->blink_mark = app_tick_source();
     LED = 0;
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 
 /* Level action: as long as the machine stays in ST_BLINK, FSM_run calls it once
@@ -376,7 +380,7 @@ FSM_ACT_DEF(act_level_blink)
         ctx->blink_mark = now;
         LED = !LED;
     }
-    return FSM_RET_HANDLED;        /* the return value is ignored, anything will do */
+    return FSM_RET_STAY;        /* the return value is ignored, anything will do */
 }
 
 /* ---------- main ---------- */
@@ -458,7 +462,7 @@ All four shorthand macros expand to the same four-column entry `FSM_TRANS(state,
 
 | What you write | What actually goes into the table | How to read it |
 |---|---|---|
-| `FSM_TRANS(state, event, next, action)` | `{ state, event, next, action }` | in `state`, on `event`, run `action`; move to `next` only if it returns `TRANSIT` |
+| `FSM_TRANS(state, event, next, action)` | `{ state, event, next, action }` | in `state`, on `event`, run `action`; move to `next` only if it returns `MOVE` |
 | `FSM_TRANS_NULL(state, event, next)` | `{ state, event, next, 0 }` | in `state`, on `event`, run nothing and move straight to `next` |
 | `FSM_TRANS_ENTRY(state, action)` | `{ state, FSM_EV_ENTRY, FSM_SAME_STATE, action }` | run `action` once, the moment the machine enters `state` |
 | `FSM_TRANS_EXIT(state, action)` | `{ state, FSM_EV_EXIT, FSM_SAME_STATE, action }` | run `action` once, the moment the machine leaves `state` |
@@ -490,7 +494,7 @@ Three constraints on level actions:
 
 | Constraint | Reason |
 |---|---|
-| The return value is ignored, and it does not reset the timeout | Returning `HANDLED` every round would make the timeout never expire |
+| The return value is ignored, and it does not reset the timeout | Returning `STAY` every round would make the timeout never expire |
 | Changing state is allowed, but know the consequences | `FSM_goto` changes it immediately and runs no entry/exit actions; `FSM_send_event` posts an event, which goes through the full transition next round |
 | At most one per state | `FSM_run` scans the whole table every round; fewer rows means less overhead |
 
@@ -500,27 +504,29 @@ The action signature is fixed at `FSM_ret_t name(void *arg)` - declare with `FSM
 
 | Return value | What the framework does next |
 |---|---|
-| `FSM_RET_TRANSIT` | **Transfer allowed**. If the row's `next_state` is not `FSM_SAME_STATE`, the state really changes |
-| `FSM_RET_HANDLED` | Handled, **stay in the current state**, but the timeout counter **restarts** |
+| `FSM_RET_MOVE` | **Transfer allowed**. If the row's `next_state` is not `FSM_SAME_STATE`, the state really changes |
+| `FSM_RET_STAY` | Handled, **vetoes the row's `next_state`**, stays in the current state, but the timeout counter **restarts** |
 | `FSM_RET_UNHANDLED` | Treat as not having received the event; no state change, the timeout counter **keeps running** |
 
 These rules **only mean anything for the action of a transition row**:
 
-- **Edge action rows** (`FSM_EV_ENTRY` / `FSM_EV_EXIT`): the return value is ignored, and `next_state` must be `FSM_SAME_STATE`, so no second transition can happen. Write `HANDLED` by convention.
+- **Edge action rows** (`FSM_EV_ENTRY` / `FSM_EV_EXIT`): the return value is ignored, and `next_state` must be `FSM_SAME_STATE`, so no second transition can happen. Write `STAY` by convention.
 - **Level action rows** (`FSM_EV_NONE`): the return value is discarded outright and does not affect the timeout.
 
-The most common mistake: **the row says `next_state = ST_ON` but the action returns `HANDLED`** -> the state will not change. The target state in the row only says "where it is allowed to go"; the return value decides whether it actually goes.
+The most common mistake: **the row says `next_state = ST_ON` but the action returns `STAY`** -> the state will not change. The target state in the row only says "where it is allowed to go"; the return value decides whether it actually goes.
+
+The two names are deliberately chosen to look unlike: `MOVE` (go) and `STAY` (stay). Earlier versions used `TRANSIT` / `HANDLED`, which differ from `STAY` by only a few letters, so a quick scan could read "stay put" as "transfer allowed"; the symptom is a state that never leaves and re-posts the same event forever.
 
 From the example:
 
 ```c
 /* Entry action: next_state is FSM_SAME_STATE, so no state change is intended;
- * HANDLED is therefore the only correct choice */
+ * STAY is therefore the only correct choice */
 FSM_ACT_DEF(act_enter_on)
 {
     (void)arg;                     /* arg unused; the cast only silences the unused-parameter warning */
     LED = 0;
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 ```
 
@@ -533,7 +539,7 @@ FSM_ACT_DEF(act_key_check)
     {
         return FSM_RET_UNHANDLED;   /* as if the key was not pressed; timeout keeps counting */
     }
-    return FSM_RET_TRANSIT;         /* condition met, move to the row's next_state */
+    return FSM_RET_MOVE;         /* condition met, move to the row's next_state */
 }
 ```
 
@@ -542,8 +548,8 @@ Summary of the three cases:
 | Row `action` | Action return value | Result |
 |---|---|---|
 | `0` (no action) | - | transfers when `next_state != SAME`, swallows the event when `== SAME` |
-| a function | `TRANSIT` | transfers to `next_state` |
-| a function | `HANDLED` / `UNHANDLED` | no transfer |
+| a function | `MOVE` | transfers to `next_state` |
+| a function | `STAY` / `UNHANDLED` | no transfer |
 
 The return value can only decide "may this row transfer"; the target state is always the one hard-coded in the table. To pick a different rule at run time, or to notify another instance, you need `FSM_send_event` or `FSM_goto` - see [3.7 "What happens after an action"](#what-happens-after-an-action-three-paths-to-choose).
 
@@ -645,8 +651,8 @@ Requirements for the tick source:
 | Moment | Effect |
 |---|---|
 | After both `attach` calls | Starts immediately from the current instant |
-| A successful transition (including `TRANSIT` + `FSM_SAME_STATE`) | Enters the new state, **recomputes the limit for the new state** and restarts |
-| An event handled without a state change (`HANDLED`) | Counts as "activity": **only the cursor is reset**, the limit does not need to change |
+| A successful transition (including `MOVE` + `FSM_SAME_STATE`) | Enters the new state, **recomputes the limit for the new state** and restarts |
+| An event handled without a state change (`STAY`) | Counts as "activity": **only the cursor is reset**, the limit does not need to change |
 | `FSM_goto` | Recomputes the limit for the new state and restarts |
 | A manual `FSM_timeout_restart` | Only resets the cursor, **the limit keeps its old value**; to recompute it for the current state use `FSM_timeout_on_state_change` |
 | **A level action** | **Never resets**; the return value is ignored |
@@ -669,7 +675,7 @@ FSM_ACT_DEF(act_enter_blink)
 
     ctx->blink_mark = app_tick_source();   /* record the origin; slow blink counts from here */
     LED = 0;
-    return FSM_RET_HANDLED;
+    return FSM_RET_STAY;
 }
 ```
 
@@ -708,7 +714,7 @@ business action -> EXIT(old state) -> update current_state -> recompute limit + 
 | Rule | Explanation |
 |---|---|
 | `next_state` of edge / level rows must be `FSM_SAME_STATE` | They are dispatched internally, their return value is ignored and no second transition happens |
-| ENTRY of the initial state | Triggered by `FSM_init` (or `app_fsm_init`), with `arg` = `user_data`; later ENTRY / EXIT during a transition receive the `arg` of the event that caused it (`user_data` when posted with `FSM_post`) |
+| ENTRY of the initial state | Triggered by `FSM_init` (or `app_fsm_init`), with `arg` = `user_data`; ENTRY / EXIT during a transition receive `user_data` as well, regardless of which event caused it |
 | `FSM_goto` | Forces a state change, **triggering no EXIT / ENTRY**; suited to "quietly change state" |
 
 #### What happens after an action: three paths to choose
@@ -717,17 +723,17 @@ There are three ways for an action to "want to change state"; they actually serv
 
 | Means | The question it answers | Cost |
 |---|---|---|
-| `return FSM_RET_TRANSIT` | This row **allows** the transition, to the `next_state` written in the table | No extra cost, **the default choice** |
+| `return FSM_RET_MOVE` | This row **allows** the transition, to the `next_state` written in the table | No extra cost, **the default choice** |
 | `FSM_send_event(sm, event, arg)` / `FSM_post(sm, event)` | Posts a new event that hits **another** row next round | One more table row and one more scan round |
 | `FSM_goto(sm, new_state)` | Rewrites `current_state` directly and recomputes the timeout limit for the new state | **No lookup, no EXIT / ENTRY, no trace** |
 
 **Rule of thumb**: ask "is the rule I want to take next already written in the current row?"
 
-- **Yes** -> `return FSM_RET_TRANSIT`. That is the default answer and covers the vast majority of cases.
+- **Yes** -> `return FSM_RET_MOVE`. That is the default answer and covers the vast majority of cases.
 - **No** -> post an event. Typical situations: another rule must be hit, a different `arg` must be carried, the move must be deferred one round, or **another instance** must be notified.
 - **Bypass EXIT / ENTRY and change silently** -> `FSM_goto`. Only when entry/exit actions genuinely should not run.
 
-Why `TRANSIT` is sometimes not enough - two hard limits:
+Why `MOVE` is sometimes not enough - two hard limits:
 
 1. **The target state is a compile-time constant.** The framework takes the target as `new_state = t->next_state` inside `FSM_dispatch`; the action's return value can only express "allowed / not allowed" and **can never select a dynamic target**. To branch to different states at run time based on data, you must post events that hit different rows, or use `FSM_goto`.
 2. **The return value only affects your own instance.** When several machines cooperate, "machine A notifies machine B from its action": whatever A returns takes effect on A's own `current_state`; notifying B requires `FSM_send_event(&sm_b, ...)`.
@@ -743,7 +749,7 @@ FSM_TRANS(ST_MEASURE, EV_DONE, ST_REPORT, act_measure)
 FSM_ACT_DEF(act_measure)
 {
     /* ... measure, produce the result ... */
-    return FSM_RET_TRANSIT;        /* follow ST_REPORT from the table */
+    return FSM_RET_MOVE;        /* follow ST_REPORT from the table */
 }
 
 /* Wrong: the same requirement, self-posted, 2 table rows, one extra round */
@@ -755,7 +761,7 @@ FSM_ACT_DEF(act_measure)
     app_ctx_t *ctx = (app_ctx_t *)arg;   /* the instance address lives in the context */
     /* ... measure, produce the result ... */
     FSM_send_event(ctx->sm, EV_INTERNAL, arg);
-    return FSM_RET_HANDLED;              /* no transfer this round; it happens next round */
+    return FSM_RET_STAY;              /* no transfer this round; it happens next round */
 }
 ```
 
@@ -800,6 +806,8 @@ A complete rename list (for the LED pair):
 
 `#include "fsm_app.h"` must become `#include "fsm_led.h"` too - this line is the easiest to forget, and forgetting it produces "implicit declaration" warnings in `main.c` with undefined run-time behaviour.
 
+Every instance is declared with `FSM_MACHINE_DEF(name)`, which expands to `static FSM_machine_t FSM_RAM name`. The storage class comes from the platform (`xdata` on 8051, empty on ARM), so one `main.c` ports between cores without a single edit.
+
 ### 4.2 Switches
 
 All three switches are always defined in `fsm_platform.h`, with values `ENA` / `DIS` only:
@@ -818,9 +826,11 @@ Before flipping a switch, separate two cases: **things the template already wrap
 |---|---|---|
 | Entry / exit actions | `FSM_USE_ENTRY_EXIT = DIS`: `FSM_fire` is compiled out and the `FSM_EV_ENTRY` / `FSM_EV_EXIT` rows are no longer dispatched | The ENTRY / EXIT rows in your table - harmless if kept, removed only to save ROM |
 | State timeout | `FSM_USE_TIMEOUT = DIS`: the timeout table, both `attach` calls and step (2) of `FSM_run` are compiled out; the main loop needs no change | Your own tick source function (e.g. `app_tick_source`) and its declaration in `fsm_app.h` |
-| Transition tracing | `FSM_DEBUG = DIS` (the current default): the `FSM_trace` variable and the registration assignment are compiled out | Nothing; `FSM_TRACE_SET(...)` expands to an empty statement and the callback may stay without affecting linking - wrapping it in `#if` only saves ROM |
+| Transition tracing + table validation | `FSM_DEBUG = DIS` (the current default): `FSM_trace`, `FSM_validate`, `FSM_valid_err` / `FSM_valid_row` are all compiled out | Nothing; `FSM_TRACE_SET(...)` expands to an empty statement and the callback may stay without affecting linking - wrapping it in `#if` only saves ROM |
 
 All three switches are zero-cost conditional compilation: a disabled feature generates no code and occupies no instance RAM. With timeouts off, step (2) of `FSM_run` together with the counter-advancing function is compiled out, and the main loop does not change by a single character.
+
+`FSM_DEBUG` also owns table validation: with `ENA`, `FSM_init` and `FSM_timeout_attach` each validate the tables once at the end and store the result in `FSM_valid_err` / `FSM_valid_row` (see [Chapter 13](#chapter-13-table-validation)). Turn it on while debugging and "the table is wrong" turns from "weird behaviour" into "an error code sitting in a variable".
 
 ### 4.3 Porting to other platforms
 
@@ -831,15 +841,16 @@ All storage-area qualifiers live in `fsm_platform.h`:
 | `FSM_CODE` | `code` | `__code` | empty |
 | `FSM_ROM_PTR` | `code` | `__code` | empty |
 | `FSM_DATA_PTR` | empty | empty | empty |
+| `FSM_RAM` | `xdata` | `__xdata` | empty |
 
-`FSM_CODE`, `FSM_ROM_PTR` and `FSM_DATA_PTR` all expand per platform automatically, and all of them can be overridden with a compiler option before including `fsm_platform.h` (each is guarded by `#ifndef`), e.g. `-DFSM_CODE=`. The width of the timeout tick type is set by `FSM_TICK_TYPE` (defined in `fsm.h`): `u16` by default on 8051 and `unsigned long` elsewhere, about 49.7 days at 1 ms resolution.
+`FSM_CODE`, `FSM_ROM_PTR`, `FSM_DATA_PTR` and `FSM_RAM` all expand per platform automatically, and all of them can be overridden with a compiler option before including `fsm_platform.h` (each is guarded by `#ifndef`), e.g. `-DFSM_CODE=`, `-DFSM_RAM=`. The width of the timeout tick type is set by `FSM_TICK_TYPE` (defined in `fsm.h`): `u16` by default on 8051 and `unsigned long` elsewhere, about 49.7 days at 1 ms resolution.
 
 **No line of any `.c` / `.h` needs changing** - only the values of those macros. On a 32-bit platform `FSM_CODE` and `FSM_ROM_PTR` expand to nothing, `const` is supplied at the declaration, the type automatically becomes an ordinary pointer, and the const array naturally lands in the read-only section.
 
 Two practical suggestions for 8051:
 
-- The template's `main.c` already declares the instance in xdata: `static FSM_machine_t xdata sm;`. Modern 8051 cores generally have on-chip XRAM; if the part in use really has no usable XRAM, just drop the `xdata` keyword and the instance falls back to internal RAM at the cost of tighter space. On other cores there is no `xdata` keyword at all - write `static FSM_machine_t sm;` and the framework behaves the same, since it is core-agnostic.
-- The instance's storage area is written directly by the user at the declaration site with the storage keyword of the target (`xdata` / `data` on C51); the framework provides no storage-class wrapper macro - an extra macro layer only makes "which memory does this variable actually live in" fuzzier.
+- The template's `main.c` declares the instance with `FSM_MACHINE_DEF(sm)`, which expands to `static FSM_machine_t xdata sm;` - on 8051 the instance lands in external data memory, leaving internal RAM to the stack and temporaries. Modern 8051 cores generally have on-chip XRAM; if the part in use really has no usable XRAM, define `FSM_RAM` as empty in `fsm_platform.h` (or pass `-DFSM_RAM=`) and the instance falls back to internal RAM at the cost of tighter space.
+- The instance's storage area is defined in exactly one place: `FSM_RAM` in `fsm_platform.h`. To change it (`data`, `xdata`, or nothing), change that one line; `main.c` and every instance declaration stay untouched.
 
 ### 4.4 Troubleshooting checklist
 
@@ -848,9 +859,10 @@ Two practical suggestions for 8051:
 | An event is posted but nothing happens | No `(current state, that event)` row in the table; or a wrong state / event ID; or `FSM_send_event` was called but `FSM_run` was never called afterwards |
 | `FSM_send_event` returns 0 | The event posted last round has not been consumed by `FSM_run`; the slot holds one event, so call `FSM_run` first, then post |
 | An event only takes effect one round late | Normal: `FSM_send_event` only registers; dispatch happens in the next `FSM_run` |
-| Something happens but the state does not change | The action returned `HANDLED`, or returned `TRANSIT` while the row says `FSM_SAME_STATE` |
-| An event posted inside an action costs an extra round | When the rule is already written in the current row, do not post; just `return FSM_RET_TRANSIT` |
-| Wrong state entered | The same `(state, event)` is written in two rows; the first one is the one that matches |
+| Something happens but the state does not change | The action returned `STAY`, or returned `MOVE` while the row says `FSM_SAME_STATE` |
+| An event posted inside an action costs an extra round | When the rule is already written in the current row, do not post; just `return FSM_RET_MOVE` |
+| Wrong state entered | The same `(state, event)` is written in two rows; the first one is the one that matches. With `FSM_DEBUG = ENA`, `FSM_valid_err` reports `FSM_VAL_DUP_RULE` |
+| Behaviour is wrong after power-up and you suspect the table itself | With `FSM_DEBUG = ENA`, check `FSM_valid_err` / `FSM_valid_row`; anything non-zero means the table is broken (see [Chapter 13](#chapter-13-table-validation)) |
 | The timeout never fires | 1) the two `attach` calls inside `app_fsm_init` are still commented out; 2) that state's `ticks` is 0 or the state is not in the timeout table; 3) the main loop does not call `FSM_run`; 4) the transition table has no `FSM_EV_TIMEOUT` row |
 | The level action runs every round but outputs do not refresh | The level row's `next_state` is not `FSM_SAME_STATE`; or the event column was mistakenly written as a business event number, turning it into a transition row |
 | The level action changed state but entry/exit actions did not run | The level action used `FSM_goto`, which deliberately triggers no ENTRY / EXIT |
@@ -858,7 +870,7 @@ Two practical suggestions for 8051:
 | A state times out immediately on entry | Hand-writing `FSM_init` + `attach` and putting `attach` first; using `app_fsm_init` avoids this |
 | A timeout is occasionally hundreds of ms early | A tick-source read that cannot complete in a single access (e.g. a `u16` read on 8051) is not protected by a critical section, causing a torn read |
 | A timeout should fire but does not | `FSM_run` was not called for a long time, so the difference went outside the range `FSM_tick_t` can represent |
-| A timeout is postponed for no obvious reason | Some event was `HANDLED` in the meantime, which by design resets the counter |
+| A timeout is postponed for no obvious reason | Some event was `STAY` in the meantime, which by design resets the counter |
 | After calling `FSM_timeout_restart` manually, the new state's timeout value is not in effect | It only resets the cursor and does not recompute the limit; after changing `current_state` use `FSM_timeout_on_state_change` |
 | Holding the key jumps through several states | Events are edge-triggered, not level; the sampling must detect "just pressed" |
 | The entry action does not run | `FSM_goto` was used (it deliberately triggers no ENTRY / EXIT); or the table is missing the `FSM_EV_ENTRY` row |
@@ -873,7 +885,7 @@ Two practical suggestions for 8051:
 | File | Responsibility | On a new project |
 |---|---|---|
 | `fsm.h` | Public interface: types, structs, API declarations, macros | unchanged |
-| `fsm.c` | Implementation: lookup, event posting, the host function `FSM_run`, timeout, tracing | unchanged |
+| `fsm.c` | Implementation: lookup, event posting, the host function `FSM_run`, timeout, tracing, table validation | unchanged |
 | `fsm_platform.h` | Storage-area macros + the three feature switches | change switches as needed |
 | `fsm_app.h` | State / event IDs, action prototypes, table declarations, init function declaration | must change |
 | `fsm_app.c` | Transition table (including edge / level action rows), timeout table, init function `app_fsm_init` | must change |
@@ -923,7 +935,7 @@ void FSM_init(FSM_machine_t *sm,
 | `initial_state` | the state the machine starts in after power-up |
 | `table` | the transition table; must be the name of an array in the constant area |
 | `table_size` | number of rows; always write `FSM_TABLE_SIZE(table)` |
-| `user_data` | user data pointer, passed once as `arg` to the initial ENTRY action |
+| `user_data` | user data pointer; the initial ENTRY and every timeout / level / entry / exit action receive it as `arg` |
 
 Returns: nothing.
 
@@ -978,7 +990,7 @@ FSM_ret_t FSM_run(FSM_machine_t *sm);
 
 Returns: the dispatch result of this round's event or timeout event; `FSM_RET_UNHANDLED` when neither fired.
 
-The `arg` received by timeout and level actions is always `user_data`, i.e. the context pointer passed to `FSM_init` / `app_fsm_init`; no second argument can override it.
+The `arg` received by timeout, level and entry/exit actions is always `user_data`, i.e. the context pointer passed to `FSM_init` / `app_fsm_init`; no second argument can override it. Only the transition action receives the event argument carried by `FSM_send_event`.
 
 ### 7.2 Internal order and return value
 
@@ -1056,7 +1068,7 @@ How to use the macros and when to pick which is covered in Part I ([3.2](#32-thr
 
 | Macro | Description |
 |---|---|
-| `FSM_TRANS(state, event, next, action)` | in `state`, on `event`, run `action`; move to `next` only if it returns `TRANSIT` |
+| `FSM_TRANS(state, event, next, action)` | in `state`, on `event`, run `action`; move to `next` only if it returns `MOVE` |
 | `FSM_TRANS_NULL(state, event, next)` | in `state`, on `event`, run nothing (`action` = `0`), move straight to `next` |
 | `FSM_TRANS_ENTRY(state, action)` | run `action` once when entering `state`; `event` and `next` are filled by the macro |
 | `FSM_TRANS_EXIT(state, action)` | run `action` once when leaving `state`; `event` and `next` are filled by the macro |
@@ -1155,7 +1167,7 @@ FSM_TRACE_SET(my_trace);    /* register; FSM_TRACE_SET(0) removes tracing */
 
 ### 12.3 Three constraints
 
-- **It fires once, only after a real state change.** An unhandled event, an action returning `HANDLED`, and `TRANSIT` with a `FSM_SAME_STATE` target all produce no trace.
+- **It fires once, only after a real state change.** An unhandled event, an action returning `STAY`, and `MOVE` with a `FSM_SAME_STATE` target all produce no trace.
 - `evt` is the only way to tell "timeout jump" from "key jump":
 
 ```
@@ -1164,6 +1176,59 @@ FSM_TRACE_SET(my_trace);    /* register; FSM_TRACE_SET(0) removes tracing */
 ```
 
 - `info` lives on the stack of the dispatch and becomes invalid as soon as the callback returns, so **never keep the pointer for later use**; and do not call `FSM_run` inside the callback (it would re-enter dispatch). Posting events (`FSM_send_event`) inside the callback is safe - they are only consumed in the next round.
+
+---
+
+## Chapter 13 Table validation
+
+Off by default, controlled by the same `FSM_DEBUG` switch as tracing. It targets the deepest weakness of the framework: **a wrong table never warns, it just misbehaves**. Once enabled, `FSM_init` and `FSM_timeout_attach` each validate once at the end and turn the invisible mistake into an error code.
+
+### 13.1 What is checked
+
+`FSM_validate(sm, &row)` scans both tables read-only: it runs no action and leaves the instance untouched.
+
+| Code | Meaning | Typical cause |
+|---|---|---|
+| `FSM_VAL_OK` | passed | - |
+| `FSM_VAL_EMPTY_TABLE` | transition table NULL or size 0 | `FSM_init` was given NULL or 0 |
+| `FSM_VAL_BAD_STATE` | state column or initial state is `FSM_SAME_STATE` | a row's state left blank; a wrong initial state passed to `FSM_init` |
+| `FSM_VAL_DUP_RULE` | the same `(state, event)` appears twice | a copied row kept the old event number. `FSM_find` returns the first match, so the later row never runs |
+| `FSM_VAL_DEAD_RULE` | transition row with `FSM_SAME_STATE` and no action | `FSM_TRANS_NULL` with a `FSM_SAME_STATE` target |
+| `FSM_VAL_EDGE_NEXT` | ENTRY / EXIT row whose `next_state` is not `FSM_SAME_STATE` | a hand-written row without `FSM_SAME_STATE` |
+| `FSM_VAL_EDGE_NO_ACTION` | ENTRY / EXIT row without an action | written as `FSM_TRANS_ENTRY(st, 0)` |
+| `FSM_VAL_LEVEL_NEXT` | level row whose `next_state` is not `FSM_SAME_STATE` | the level row was turned into a transition row |
+| `FSM_VAL_LEVEL_NO_ACTION` | level row without an action | written as `FSM_TRANS_LEVEL(st, 0)` |
+| `FSM_VAL_TIMEOUT_DUP` | the same state registered twice in the timeout table | a copied timeout row kept the old state |
+| `FSM_VAL_TIMEOUT_NO_ROW` | timeout registered but no matching `FSM_EV_TIMEOUT` row | only `FSM_TIMEOUT(st, n)` was added, with nowhere to go on expiry |
+
+These are **not** errors - do not "fix" the table because of them:
+
+- a level row may appear several times for one state, since every level row runs each cycle, so level rows are exempt from the duplicate check;
+- `FSM_TIMEOUT(st, 0)` means "no limit for this state" and is legal;
+- a state absent from the timeout table is not an error; it simply takes no part in timeouts.
+
+### 13.2 Reading the result
+
+No manual call to `FSM_validate` is needed - read the two globals after initialization:
+
+```c
+if (FSM_valid_err != FSM_VAL_OK)
+{
+    /* FSM_valid_row is the offending index: a transition-table index for
+     * row errors, a timeout-table index for FSM_VAL_TIMEOUT_*, and
+     * FSM_VAL_NO_ROW when there is no specific row */
+    uart_printf("FSM table error %d at row %d\r\n",
+                FSM_valid_err, FSM_valid_row);
+}
+```
+
+The cheapest use is a breakpoint right after `app_fsm_init`, or dumping the code over UART or an LED. **The two globals are shared by all instances and hold the result of the instance initialized last** - with several instances, inspect each one right after its own init instead of waiting until all of them are done.
+
+### 13.3 When it runs and what it costs
+
+- **Called automatically**: once at the end of `FSM_init`, once more at the end of `FSM_timeout_attach` (the two timeout checks only become possible once the timeout table is bound).
+- **Exists only when `FSM_DEBUG == ENA`**: with `DIS`, the function body, both result variables and both calls are compiled out, so a normal build pays zero ROM and zero RAM.
+- Complexity is O(n^2), but it runs once at start-up and never in the main loop; even a table of a hundred rows only costs a little extra boot time.
 
 ---
 
